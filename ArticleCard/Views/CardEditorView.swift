@@ -9,19 +9,87 @@ struct CardEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            linkBar
-            Divider()
-            HStack(spacing: 0) {
-                CardPreviewView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.hasCard {
+                linkBar
                 Divider()
-                OptionsPanel()
-                    .frame(width: 330)
+                HStack(spacing: 0) {
+                    CardPreviewView()
+                    Divider()
+                    OptionsPanel().frame(width: 340).id(model.cardID)
+                }
+                Divider()
+                bottomBar
+            } else {
+                welcome
             }
-            Divider()
-            bottomBar
         }
         .onAppear { linkFocused = true }
+        .onChange(of: model.hasCard) { _, active in linkFocused = !active }
+        .onChange(of: model.link) { old, new in model.linkEdited(from: old, to: new) }
+    }
+
+    private var welcome: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 20) {
+                    Image(systemName: "newspaper.fill")
+                        .font(.system(size: 44)).foregroundStyle(Color.accentColor)
+                    Text("Create an Article Card").font(.largeTitle.bold())
+                    Text("Paste a link or drop it anywhere in this window.")
+                        .foregroundStyle(.secondary)
+                    VStack(spacing: 8) {
+                        HStack {
+                            Image(systemName: "link").foregroundStyle(.secondary)
+                            TextField("Paste an article URL", text: $model.link)
+                                .focused($linkFocused).textFieldStyle(.plain)
+                                .onSubmit { model.load() }
+                            if model.isLoading {
+                                ProgressView().controlSize(.small)
+                                Button("Cancel") { model.cancel() }.keyboardShortcut(.cancelAction)
+                            } else if model.link.isEmpty {
+                                Button("Paste from Clipboard") { model.pasteLink() }.buttonStyle(.borderedProminent)
+                            } else {
+                                Button("Load") { model.load() }.buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .padding(10)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(linkFocused ? Color.accentColor : .secondary.opacity(0.4), lineWidth: 1.5))
+                        if !model.linkMessage.isEmpty {
+                            Text(model.linkMessage).foregroundStyle(.red).multilineTextAlignment(.center)
+                        }
+                        if !model.status.isEmpty { Text(model.status).foregroundStyle(.secondary) }
+                    }
+                    manualEntry.disabled(model.isLoading)
+                }
+                .frame(maxWidth: 500).padding(30)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
+            }
+        }
+    }
+
+    @ViewBuilder private var manualEntry: some View {
+        if model.publications.isEmpty {
+            Button("Enter Manually") { model.startManual() }.buttonStyle(.link)
+        } else {
+            Menu("Enter Manually") {
+                if let url = CardPipeline.parseLink(model.link) {
+                    Button("Use \(Domain.normalise(url))") { model.startManual() }
+                }
+                Button("Blank Card") {
+                    model.link = ""
+                    model.startManual()
+                }
+                Section("Saved Publications") {
+                    ForEach(model.publications) { publication in
+                        Button(publication.name) { model.startManual(domain: publication.domain) }
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.visible)
+            .fixedSize()
+        }
     }
 
     private var linkBar: some View {
@@ -31,7 +99,6 @@ struct CardEditorView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($linkFocused)
                     .onSubmit { model.load() }
-                    .onChange(of: model.link) { old, new in model.linkEdited(from: old, to: new) }
                 Button("Paste") { model.pasteLink() }
                     .help("Paste a link from the clipboard (Command-V)")
                 Button("Load") { model.load() }
@@ -44,8 +111,7 @@ struct CardEditorView: View {
                         .foregroundStyle(.red)
                         .font(.callout)
                     if model.offerManual {
-                        Button("Type the Fields by Hand") { model.startManual() }
-                            .controlSize(.small)
+                        manualEntry.controlSize(.small)
                     }
                 }
             }
@@ -137,7 +203,7 @@ private struct ElementDragLayer: View {
                         active.xGuides = []
                         active.yGuides = []
                         // Holding Command moves freely, without snapping.
-                        if !NSEvent.modifierFlags.contains(.command) {
+                        if model.showGuides && !NSEvent.modifierFlags.contains(.command) {
                             let reach = Self.snapDistance / scale
                             let moved = active.startRect.offsetBy(dx: delta.width, dy: delta.height)
                             if let snap = Self.snap([moved.minX, moved.midX, moved.maxX], to: active.xTargets, within: reach) {
@@ -238,37 +304,67 @@ private struct ElementDragLayer: View {
     }
 }
 
-/// The card exactly as it will export, on a checkerboard that shows its transparency.
+private enum Zoom: String, CaseIterable { case fit = "Fit", half = "50%", full = "100%" }
+private enum Backdrop: String, CaseIterable { case grid = "Checkerboard", white = "White", black = "Black" }
+
 struct CardPreviewView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.displayScale) private var displayScale
+    @State private var zoom = Zoom.fit
+    @State private var backdrop = Backdrop.grid
 
     var body: some View {
-        ZStack {
-            Color(nsColor: .underPageBackgroundColor)
-            if let image = model.preview {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(image.size, contentMode: .fit)
-                    .background(Checkerboard().clipShape(RoundedRectangle(cornerRadius: 4)))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
-                    .overlay { ElementDragLayer() }
-                    .overlay(alignment: .bottomTrailing) { dragOutHandle(image) }
-                    .padding(24)
-                    .opacity(model.isLoading ? 0.4 : 1)
-            } else if model.isLoading {
-                ProgressView("Loading the article…")
-            } else {
-                ContentUnavailableView {
-                    Label("No Card Yet", systemImage: "rectangle.on.rectangle.angled")
-                } description: {
-                    Text("Paste or drop an article link to make a card.")
-                } actions: {
-                    Button("Paste Link") { model.pasteLink() }
-                    Button("Type the Fields by Hand") { model.startManual() }
+        VStack(spacing: 0) {
+            GeometryReader { geo in
+                ZStack {
+                    Color(nsColor: .underPageBackgroundColor)
+                    if let image = model.preview {
+                        let width = model.canvasSize.width * CGFloat(CardRenderer.exportScale)
+                        let height = model.canvasSize.height * CGFloat(CardRenderer.exportScale)
+                        let fit = max(0.01, min((geo.size.width - 40) / width, (geo.size.height - 40) / height))
+                        let scale = zoom == .fit ? fit : (zoom == .half ? 0.5 : 1) / displayScale
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(nsImage: image).resizable().interpolation(.high)
+                                .frame(width: width * scale, height: height * scale)
+                                .background {
+                                    switch backdrop {
+                                    case .grid: Checkerboard()
+                                    case .white: Color.white
+                                    case .black: Color.black
+                                    }
+                                }
+                                .overlay { ElementDragLayer() }
+                                .padding(20)
+                                .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+                        }
+                        .defaultScrollAnchor(.center)
+                        .opacity(model.isLoading ? 0.4 : 1)
+                    } else { ProgressView() }
                 }
             }
+            Divider()
+            HStack(spacing: 12) {
+                Picker("Zoom", selection: $zoom) {
+                    ForEach(Zoom.allCases, id: \.self) { Text($0.rawValue) }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Picker("Preview background", selection: $backdrop) {
+                    ForEach(Backdrop.allCases, id: \.self) { item in
+                        Image(systemName: item == .grid ? "checkerboard.rectangle" : (item == .white ? "sun.max" : "moon.fill"))
+                            .accessibilityLabel(item.rawValue).help(item.rawValue)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer(minLength: 0)
+                if let image = model.preview {
+                    let width = Int(model.canvasSize.width) * CardRenderer.exportScale
+                    let height = Int(model.canvasSize.height) * CardRenderer.exportScale
+                    Text(verbatim: "\(width) × \(height) px")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .help("Export dimensions")
+                    dragOutHandle(image).disabled(!model.canExport || model.previewFile == nil)
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 9)
         }
+        .onChange(of: model.cardID) { _, _ in zoom = .fit }
     }
 }
 
@@ -292,7 +388,7 @@ private struct Checkerboard: View {
     }
 }
 
-/// Theme, checkboxes and the editable fields.
+/// Drag the rendered PNG without covering the artwork.
 extension CardPreviewView {
     /// Dragging inside the card moves its parts, so dragging the finished card out to the
     /// video editor starts from this handle instead.
@@ -303,7 +399,6 @@ extension CardPreviewView {
             .padding(.vertical, 5)
             .background(.regularMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(.separator))
-            .padding(8)
             .onDrag {
                 guard let file = model.previewFile, let provider = NSItemProvider(contentsOf: file) else { return NSItemProvider() }
                 provider.suggestedName = file.deletingPathExtension().lastPathComponent
@@ -315,47 +410,210 @@ extension CardPreviewView {
     }
 }
 
+enum InspectorTab: String, CaseIterable { case content = "Content", design = "Design", layout = "Layout" }
+
 struct OptionsPanel: View {
+    @State private var showingFontDiagnostics = false
+    @FocusState private var focusedField: String?
+
     @EnvironmentObject private var model: AppModel
 
     private var card: PreparedCard? { model.card }
 
     var body: some View {
-        Form {
-            Section("Card") {
-                Picker("Theme", selection: model.theme) {
-                    Text("Light").tag(CardTheme.light)
-                    Text("Dark").tag(CardTheme.dark)
+        VStack(spacing: 0) {
+            Picker("Inspector", selection: $model.inspector) {
+                ForEach(InspectorTab.allCases, id: \.self) { Text($0.rawValue) }
+            }.pickerStyle(.segmented).labelsHidden().padding(12)
+            Divider()
+            Form {
+                switch model.inspector {
+                case .content: contentFields
+                case .design: design
+                case .layout: layout
                 }
-                .pickerStyle(.segmented)
+            }.formStyle(.grouped).id(model.inspector)
+        }
+        .task(id: model.cardID) {
+            // Let the split view finish changing columns before assigning keyboard focus.
+            guard model.isManual else { return }
+            await Task.yield()
+            if !Task.isCancelled && focusedField == nil { focusedField = "headline" }
+        }
+    }
 
-                Toggle("Subhead", isOn: model.showSubhead)
-                    .toggleStyle(.checkbox)
-                    .disabled(card?.article.subhead.isEmpty ?? true)
-                note(model.showSubhead.wrappedValue ? model.subheadMessage : "")
-
-                Toggle("Article image", isOn: model.showImage)
-                    .toggleStyle(.checkbox)
-                    .disabled(card?.image == nil)
-                note(card?.image == nil ? (card?.imageNote ?? "") : "")
-
-                Toggle("Photo credit", isOn: model.showCredit)
-                    .toggleStyle(.checkbox)
-                    .disabled(!model.showImage.wrappedValue || card?.image == nil)
-
-                // Shapes apply to cards with an image; a text-only card is always 16:9.
-                Group {
-                    Picker("Card shape", selection: model.cardShape) {
-                        ForEach(CardShape.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    Picker("Photo shape", selection: model.photoShape) {
-                        ForEach(PhotoShape.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!model.showImage.wrappedValue || card?.image == nil)
+    @ViewBuilder private var contentFields: some View {
+        Section("Text") {
+            field("Headline", "headline", lines: 2...4, message: model.headlineMessage)
+            if card?.article.subhead.isEmpty == false {
+                Toggle("Show subhead", isOn: model.showSubhead)
             }
+            field("Subhead", "subhead", lines: 2...5, message: model.showSubhead.wrappedValue ? model.subheadMessage : "")
+            field("Byline", "byline", lines: 1...2)
+            field("Date", "date", lines: 1...1)
+            field("Publication", "publication", lines: 1...1)
+        }
+        Section("Logo") {
+            HStack {
+                if let logo = card?.customLogo {
+                    LogoThumbnail(data: logo.png)
+                    Text(logo.sourceLabel).lineLimit(1).truncationMode(.middle).help(logo.sourceLabel)
+                } else {
+                    Text(logoSummary).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.choosingLogo { ProgressView().controlSize(.small) }
+                Button(card?.customLogo == nil ? "Choose Logo…" : "Replace…") { model.chooseCardLogo() }
+                    .disabled(model.choosingLogo || model.isLoading)
+            }
+            if card?.customLogo != nil {
+                Toggle("Use custom logo on this card", isOn: model.useCustomLogo)
+                Text(card?.useCustomLogo == true ? "The saved publication logo stays unchanged." : "Using the original logo or publication name.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            note(model.customLogoError)
+        }
+        if card?.image != nil {
+            Section("Photo") {
+                Toggle("Article image", isOn: model.showImage)
+                if model.showImage.wrappedValue {
+                    Toggle("Photo credit", isOn: model.showCredit)
+                }
+            }
+        } else if !model.isManual {
+            note(card?.imageNote ?? "", isProblem: false)
+        }
+        if model.showImage.wrappedValue && model.showCredit.wrappedValue {
+            Section {
+                field("Photo credit", "credit", lines: 1...2,
+                      message: (card?.article.credit.isEmpty ?? true) ? "No credit was found. Type one, or leave it empty." : "", isProblem: false)
+            }
+        }
+    }
 
+    @ViewBuilder private var design: some View {
+        Section("Appearance") {
+            Picker("Theme", selection: model.theme) {
+                Text("Light").tag(CardTheme.light)
+                Text("Dark").tag(CardTheme.dark)
+            }
+            .pickerStyle(.segmented)
+
+            if model.elementRects[.logo] != nil {
+                Toggle("Add Drop Shadow to Logo", isOn: model.logoShadow)
+                    .help("Add a shadow that follows the logo or publication lettering.")
+            }
+            StyleControls()
+        }
+        Section("Typography") {
+            Picker("Typography", selection: model.editorial) {
+                Text("Match Publication").tag(false)
+                Text("Standard Style").tag(true)
+            }.labelsHidden().pickerStyle(.segmented)
+            if model.options.editorial { StandardStylePicker() }
+            if let domain = card?.article.domain, Domain.isValid(domain) {
+                let saved = model.savedTypography
+                let unchanged = saved?.editorial == model.options.editorial && saved?.fonts == model.options.fonts
+                    && (!model.options.editorial || saved?.standardStyle == model.options.standardStyle)
+                if model.options.editorial || !model.options.fonts.isEmpty || saved != nil {
+                    Text(domain).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(unchanged ? "Fonts Saved" : "Save Fonts for Site") { model.saveTypography() }
+                            .disabled(unchanged || (!model.options.editorial && model.options.fonts.isEmpty))
+                        if saved != nil { Button("Reset") { model.resetTypography() } }
+                    }
+                }
+            }
+        }
+        if !resizableElements.isEmpty {
+            Section("Fonts and Sizes") {
+                ForEach(resizableElements, id: \.self) { element in
+                    sizeControls(element).listRowBackground(element == model.selectedElement ? Color.accentColor.opacity(0.12) : Color.clear)
+                }
+            }
+        }
+
+        Section("Publication") {
+            LabeledContent("Original logo") {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(logoSummary).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    if card?.publication != nil, card?.freshLogo == nil, card?.article.url != nil {
+                        Button("Pull Again from Page") { model.repullLogo() }.controlSize(.small)
+                    }
+                }
+            }
+            ForEach(model.logoMessages, id: \.self) { note($0, isProblem: false) }
+            LabeledContent("Matched headline") { Text(card?.headlineFont.summary ?? "").foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
+            LabeledContent("Matched text") { Text(card?.bodyFont.summary ?? "").foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
+            if let card {
+                Button("Font Diagnostics…") { showingFontDiagnostics = true }
+                    .sheet(isPresented: $showingFontDiagnostics) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Font Diagnostics").font(.title2.bold())
+                            Text("Automatic matches for this load, before Standard Style or manual overrides.")
+                                .foregroundStyle(.secondary)
+                            Divider()
+                            ScrollView {
+                                Text(card.fontDiagnostics)
+                                    .font(.system(.body, design: .monospaced))
+                                    .lineSpacing(3)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                            Divider()
+                            HStack {
+                                Button("Copy Report") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(card.fontDiagnostics, forType: .string)
+                                }
+                                Spacer()
+                                Button("Done") { showingFontDiagnostics = false }
+                                    .keyboardShortcut(.defaultAction)
+                            }
+                        }
+                        .padding(22)
+                        .frame(width: 570, height: 460)
+                    }
+            }
+            if model.canSaveToLibrary, let domain = card?.article.domain {
+                HStack {
+                    Text(card?.freshLogo != nil ? "Save the original logo and fonts for \(domain)?" : "Save these fonts for \(domain)?")
+                        .font(.callout)
+                    Spacer()
+                    Button("Save") { model.saveToLibrary() }
+                        .help("Save to the library (Command-S)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var layout: some View {
+        Section("Format") {
+            Picker("Card shape", selection: model.cardShape) {
+                ForEach(CardShape.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if model.options.showImage && card?.image != nil {
+                Picker("Photo shape", selection: model.photoShape) {
+                    ForEach(PhotoShape.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            HStack {
+                Text("Paper")
+                Spacer(minLength: 6)
+                Picker("Paper", selection: model.treatment) {
+                    ForEach(CardTreatment.allCases, id: \.self) { style in
+                        Text(style.shortLabel).accessibilityLabel(style.label).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .help("Torn Newsprint, Ruled Notebook, or Photocopy")
+        }
+        if !visibleElements.isEmpty {
             Section("Alignment") {
                 ForEach(visibleElements, id: \.self) { element in
                     Picker(element.label, selection: model.alignment(element)) {
@@ -366,58 +624,25 @@ struct OptionsPanel: View {
                     .pickerStyle(.segmented)
                 }
             }
+        }
 
-            Section("Fonts and Sizes") {
-                ForEach(visibleTextElements, id: \.self) { typeControls($0) }
+        Section("Position") {
+            Toggle("Snap to guides", isOn: $model.showGuides)
+            if let element = model.selectedElement {
+                let offset = model.options.offsets[element] ?? CardOffset()
+                LabeledContent(element.label, value: "X \(Int(offset.x))   Y \(Int(offset.y))")
             }
-
-            if model.hasMovedElements {
-                Section {
-                    HStack {
-                        Text("Some parts have been moved.").font(.callout)
-                        Spacer()
-                        Button("Reset Positions") { model.resetPositions() }
-                    }
-                }
-            }
-
-            Section("Text") {
-                field("Headline", "headline", lines: 2...4, message: model.headlineMessage)
-                field("Subhead", "subhead", lines: 2...5)
-                field("Byline", "byline", lines: 1...2)
-                field("Date", "date", lines: 1...1)
-                if model.showImage.wrappedValue {
-                    field("Photo credit", "credit", lines: 1...2,
-                          message: (card?.article.credit.isEmpty ?? true) ? "No credit was found. Type one, or leave it empty." : "", isProblem: false)
-                }
-            }
-
-            Section("Publication") {
-                field("Name", "publication", lines: 1...1)
-                LabeledContent("Logo") {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text(logoSummary).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                        if card?.publication != nil, card?.freshLogo == nil, card?.article.url != nil {
-                            Button("Pull Again from Page") { model.repullLogo() }.controlSize(.small)
-                        }
-                    }
-                }
-                ForEach(model.logoMessages, id: \.self) { note($0, isProblem: false) }
-                LabeledContent("Headline font") { Text(card?.headlineFont.summary ?? "").foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
-                LabeledContent("Text font") { Text(card?.bodyFont.summary ?? "").foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
-                if model.canSaveToLibrary, let domain = card?.article.domain {
-                    HStack {
-                        Text(card?.freshLogo != nil ? "Save this logo and these fonts for \(domain)?" : "Save these fonts for \(domain)?")
-                            .font(.callout)
-                        Spacer()
-                        Button("Save") { model.saveToLibrary() }
-                            .help("Save to the library (Command-S)")
-                    }
+            Text("Drag a part or use the arrow keys to move it. Hold Shift for 10 px steps.").font(.caption).foregroundStyle(.secondary)
+        }
+        if model.hasMovedElements {
+            Section {
+                HStack {
+                    Text("Some parts have been moved.").font(.callout)
+                    Spacer()
+                    Button("Reset Positions") { model.resetPositions() }
                 }
             }
         }
-        .formStyle(.grouped)
-        .disabled(card == nil)
     }
 
     private var logoSummary: String {
@@ -432,6 +657,7 @@ struct OptionsPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             TextField(label, text: model.field(name), axis: .vertical)
+                .focused($focusedField, equals: name)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.leading)
@@ -445,21 +671,46 @@ struct OptionsPanel: View {
     }
 
     @ViewBuilder
-    private func typeControls(_ element: CardElement) -> some View {
+    private func sizeControls(_ element: CardElement) -> some View {
         let size = model.size(element)
         VStack(alignment: .leading, spacing: 6) {
-            Picker(element.label, selection: model.font(element)) {
-                Text(model.automaticFont(element).isEmpty ? "Automatic" : "Automatic (\(model.automaticFont(element)))").tag("")
-                Divider()
-                ForEach(AppModel.fontFamilies, id: \.self) { Text($0).tag($0) }
+            if element == .logo {
+                Text("Logo")
+            } else if let design = model.options.standardDesign {
+                let face = element == .headline ? design.headline
+                    : (element == .subhead ? design.subheadFace ?? design.body : design.body)
+                LabeledContent(element.label, value: face.family + (face.italic ? " Italic" : ""))
+            } else {
+                Picker(element.label, selection: model.font(element)) {
+                    Text("Automatic (\(model.automaticFont(element)))").tag("")
+                    Divider()
+                    ForEach(AppModel.fontFamilies, id: \.self) { Text($0).tag($0) }
+                }
+                if let face = element == .headline ? card?.headlineFont : card?.bodyFont,
+                   element == .headline || element == .subhead {
+                    if let family = model.options.fonts[element] {
+                        let actual = FontResolver.closestWeight(family, to: face.weight, italic: face.italic)
+                        if actual != face.weight {
+                            note("This family lacks a genuine \(face.weight)\(face.italic ? " italic" : " upright") face.")
+                        }
+                    } else {
+                        Text(face.faceLabel).font(.caption).foregroundStyle(.secondary)
+                        if let f = card?.article.fonts {
+                            let requested = element == .headline ? f.headlineWeight : f.bodyWeight
+                            if face.weight != requested && !model.isManual {
+                                note("Weight \(requested) unavailable. Using \(face.weight).", isProblem: false)
+                            }
+                        }
+                    }
+                }
             }
             HStack(spacing: 8) {
                 Slider(value: size, in: element.sizeRange)
                     .accessibilityLabel("\(element.label) size")
-                Text("\(Int(size.wrappedValue.rounded()))")
+                Text("\(Int(size.wrappedValue.rounded()))" + (element == .logo ? "%" : ""))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .frame(width: 30, alignment: .trailing)
+                    .frame(width: element == .logo ? 44 : 30, alignment: .trailing)
                 Button("Auto") { model.useAutomaticSize(element) }
                     .controlSize(.small)
                     .disabled(!model.hasPickedSize(element))
@@ -468,18 +719,17 @@ struct OptionsPanel: View {
         }
     }
 
-    private var visibleTextElements: [CardElement] { visibleElements.filter(CardElement.text.contains) }
+    private var resizableElements: [CardElement] {
+        var elements = visibleElements.filter { $0 == .logo || CardElement.text.contains($0) }
+        if let selected = model.selectedElement, let index = elements.firstIndex(of: selected) {
+            elements.insert(elements.remove(at: index), at: 0)
+        }
+        return elements
+    }
 
     /// Only the parts that are on the card get controls.
     private var visibleElements: [CardElement] {
-        CardElement.allCases.filter { element in
-            switch element {
-            case .image: return model.showImage.wrappedValue && card?.image != nil
-            case .subhead: return model.showSubhead.wrappedValue && !(card?.article.subhead.isEmpty ?? true)
-            case .credit: return model.showImage.wrappedValue && model.showCredit.wrappedValue && card?.image != nil
-            default: return true
-            }
-        }
+        CardElement.allCases.filter { model.elementRects[$0] != nil }
     }
 
     @ViewBuilder

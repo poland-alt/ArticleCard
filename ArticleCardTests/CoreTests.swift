@@ -120,6 +120,54 @@ import Testing
         return ImageTools.pngData(ctx.makeImage()!)!
     }
 
+    @MainActor @Test func manualEntryUsesSelectedPublicationOrStartsBlank() async throws {
+        let library = tempLibrary()
+        let pipeline = CardPipeline(library: library)
+        let saved = try await library.saveLogo(domain: "example.com", name: "The Ledger",
+                                               imageData: samplePNG(), dark: false)
+        try library.setFont(domain: saved.domain, headline: "Charter", body: "Helvetica Neue")
+        let card = await pipeline.prepareManual(link: nil, domain: saved.domain)
+        #expect(card.article.publicationName == "The Ledger")
+        #expect(card.article.url == nil && card.article.headline.isEmpty)
+        #expect(card.logoForLight != nil)
+        #expect(card.headlineFont.family == "Charter")
+        #expect(card.bodyFont.family == "Helvetica Neue")
+        let blank = await pipeline.prepareManual(link: nil)
+        #expect(blank.article.publicationName.isEmpty && blank.publication == nil)
+        #expect(blank.logoForLight == nil && blank.logoForDark == nil)
+    }
+
+    @MainActor @Test func customLogoIsReversibleAndCardOnly() async throws {
+        let library = tempLibrary()
+        let pipeline = CardPipeline(library: library)
+        var article = Article()
+        article.domain = "example.com"
+        article.publicationName = "The City Ledger"
+        var card = PreparedCard(article: article)
+        let original = try #require(await LogoResolver.prepare(samplePNG(), sourceURL: "", label: "page"))
+        let custom = try #require(await LogoResolver.prepare(samplePNG(width: 200), sourceURL: "", label: "local.png"))
+        card.apply(original)
+        card.customLogo = custom
+        card.useCustomLogo = true
+        var options = CardOptions()
+        for theme in CardTheme.allCases {
+            options.theme = theme
+            #expect(card.content(options).content.logo == custom.png)
+        }
+        let saved = try pipeline.saveToLibrary(&card)
+        #expect(library.logoData(saved, dark: false) == original.png)
+        #expect(card.content(options).content.logo == custom.png)
+        options.theme = .light
+        card.useCustomLogo = false
+        #expect(card.content(options).content.logo == original.png)
+        var manual = PreparedCard(article: article)
+        manual.customLogo = custom
+        manual.useCustomLogo = true
+        #expect(manual.content(options).content.logo == custom.png)
+        manual.useCustomLogo = false
+        #expect(manual.content(options).content.logo == nil)
+    }
+
     @Test func savesReusesAndRemoves() async throws {
         let library = tempLibrary()
         try await library.saveLogo(domain: "www.cooking.nytimes.com", name: "The New York Times", imageData: samplePNG())
@@ -200,5 +248,49 @@ import Testing
         // macOS can open it, at the right size.
         let decoded = try #require(ImageTools.cgImage(from: data))
         #expect(decoded.width == 64 && decoded.height == 36)
+    }
+}
+
+struct DesignTests {
+    @Test func customColorsUseOnlyKnownPropertiesAndRGB() throws {
+        var options = CardOptions()
+        options.theme = .dark
+        options.colors = ["card-bg": 0xff123456, "text": 0x000abc, "unknown": 0xffffff]
+        let html = try CardRenderer.html(CardContent(), options: options)
+        #expect(html.contains("body.theme-dark {"))
+        #expect(html.contains("--card-bg: #123456;"))
+        #expect(html.contains("--text: #000abc;"))
+        #expect(!html.contains("--unknown:"))
+    }
+
+    @Test func styleRoundTrip() throws {
+        var options = CardOptions()
+        options.sizes[.headline] = 63
+        options.logoShadow = true
+        options.fonts[.meta] = "Georgia"
+        options.colors = ["text": 0xb21544]
+        let saved = try JSONEncoder().encode(["Editorial": options])
+        let decoded = try JSONDecoder().decode([String: CardOptions].self, from: saved)
+        #expect(decoded["Editorial"] == options)
+    }
+}
+
+struct CardShapeTests {
+    @Test(arguments: CardShape.allCases)
+    func textOnlyShapeAndFilename(_ shape: CardShape) throws {
+        var options = CardOptions()
+        options.cardShape = shape
+        options.photoShape = .square
+        var content = CardContent()
+        content.headline = "A headline without a photo"
+        for requested in [false, true] {
+            options.showImage = requested
+            let html = try CardRenderer.html(content, options: options)
+            #expect(html.contains("class=\"shape-\(shape.rawValue) photo-full "))
+            #expect(html.contains("theme-light text-only"))
+            #expect(!html.contains("<figure"))
+            let name = CardPipeline.fileName(for: Article(), options: options)
+            #expect(name == (shape == .wide ? "card" : "card-\(shape.rawValue)"))
+        }
     }
 }

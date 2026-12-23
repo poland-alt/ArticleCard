@@ -4,7 +4,7 @@
 
   {{name}}             a plain-text value, always HTML-escaped by the app
   {{#name}}...{{/name}} kept only when "name" has a value
-  {{{fonts}}} {{{css}}} the app's own font rules and card.css (the only unescaped values)
+  {{{fonts}}} {{{layoutCSS}}} {{{css}}} the app's own font rules and card.css (the only unescaped values)
 
   The <html> classes pick the card shape (shape-16x9, shape-4x5, shape-3x4, shape-1x1) and the
   photo shape (photo-full, photo-4x5, photo-3x4, photo-1x1), and align-<part>-left, -center or -right for each part the person aligned by hand
@@ -18,19 +18,21 @@
 <head>
 <meta charset="utf-8">
 <style>{{{fonts}}}</style>
+<style id="layout-css">{{{layoutCSS}}}</style>
 <style>{{{css}}}</style>
 </head>
-<body class="theme-{{theme}} {{layout}}">
-<div class="canvas">
+<body class="theme-{{theme}} {{layout}}{{#shadow}} logo-shadow{{/shadow}}">
+<div class="canvas{{#treatment}} treated {{treatment}}{{/treatment}}">
   <article class="card layer layer-background">
-    {{#logo}}<header class="layer layer-logo"><img class="logo" src="{{logo}}" alt=""></header>{{/logo}}
+    {{#fold}}<div class="fold" aria-hidden="true"></div>{{/fold}}
+    {{#logo}}<header class="layer layer-logo"><img decoding="sync" class="logo" src="{{logo}}" alt=""></header>{{/logo}}
     {{#logoText}}<header class="layer layer-logo"><span class="logo-text">{{logoText}}</span></header>{{/logoText}}
     <div class="main">
       <div class="stack">
         <h1 class="layer layer-headline" id="headline">{{headline}}</h1>
         {{#subhead}}<p class="layer layer-subhead" id="subhead">{{subhead}}</p>{{/subhead}}
         {{#image}}<figure>
-          <div class="layer layer-image image-slot"><img src="{{image}}" alt=""></div>
+          <div class="layer layer-image image-slot"><img decoding="sync" src="{{image}}" alt=""></div>
           {{#credit}}<figcaption class="layer layer-credit">{{credit}}</figcaption>{{/credit}}
         </figure>{{/image}}
       </div>

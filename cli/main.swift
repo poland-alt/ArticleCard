@@ -15,7 +15,7 @@ let usage = """
       --align <list>         align parts left, center or right, e.g. "logo=center;headline=center"
                              (logo, headline, subhead, image, credit, meta)
       --center-logo          the same as --align logo=center
-      --shape 16:9|4:5|3:4|1:1        card shape, with --image (default 16:9)
+      --shape 16:9|4:5|3:4|1:1        card shape (default 16:9)
       --photo-shape full|4:5|3:4|1:1  photo shape, with --image (default full: the whole photo, uncropped)
       --headline-size <n>    headline size (the card is 1600 wide; default is the largest that fits)
       --subhead-size <n> | --byline-size <n> | --credit-size <n>

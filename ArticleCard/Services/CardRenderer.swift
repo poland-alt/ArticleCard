@@ -36,8 +36,20 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
     ]
 
     public struct Output {
-        public let image: CGImage
+        public let frame: Frame
         public let png: Data
+        public var image: CGImage { frame.image }
+        public var droppedSubhead: Bool { frame.droppedSubhead }
+        public var headlineSize: Int { frame.headlineSize }
+        public var headlineTruncated: Bool { frame.headlineTruncated }
+        public var rects: [CardElement: CGRect] { frame.rects }
+        public var cardRect: CGRect { frame.cardRect }
+        public var sizes: [CardElement: Double] { frame.sizes }
+        public var canvas: CGSize { frame.canvas }
+    }
+
+    public struct Frame {
+        public let image: CGImage
         /// The subhead was asked for but left out because space ran out.
         public let droppedSubhead: Bool
         public let headlineSize: Int
@@ -46,16 +58,13 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         public let rects: [CardElement: CGRect]
         /// The card itself, inside the canvas.
         public let cardRect: CGRect
-        /// The text size each element was drawn at, in template pixels.
+        /// Rendered text sizes in template pixels and logo scale in percent.
         public let sizes: [CardElement: Double]
-        /// The canvas in template pixels (the image is this at `exportScale`).
+        /// Canvas in template pixels, independent of snapshot resolution.
         public let canvas: CGSize
     }
 
-    public struct Layer {
-        public let name: String
-        public let image: CGImage
-    }
+    public typealias Layer = PSDExporter.Layer
 
     private var webView: WKWebView?
     private var window: NSWindow?
@@ -69,21 +78,35 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
     // MARK: - Public
 
     public func render(_ content: CardContent, options: CardOptions) async throws -> Output {
+        let frame = try await draw(content, options: options, preview: false)
+        try Task.checkCancellation()
+        let image = frame.image
+        let encoded = await Task.detached(priority: Task.currentPriority) { ImageTools.pngData(image) }.value
+        guard let png = encoded else { throw RenderError.snapshotFailed }
+        return Output(frame: frame, png: png)
+    }
+
+    public func preview(_ content: CardContent, options: CardOptions) async throws -> Frame {
+        try await draw(content, options: options, preview: true)
+    }
+
+    private func draw(_ content: CardContent, options: CardOptions, preview: Bool) async throws -> Frame {
         await lock()
         defer { unlock() }
+        try Task.checkCancellation()
         let fit = try await load(content, options)
-        let image = try await snapshot()
-        guard let png = ImageTools.pngData(image) else { throw RenderError.snapshotFailed }
+        try Task.checkCancellation()
+        let image = try await snapshot(preview: preview, paper: options.treatment != .none)
         var rects: [CardElement: CGRect] = [:], sizes: [CardElement: Double] = [:]
         for element in CardElement.allCases {
             if let r = fit.rects?[element.rawValue], r.count == 4 { rects[element] = CGRect(x: r[0], y: r[1], width: r[2], height: r[3]) }
             if let s = fit.sizes?[element.rawValue] { sizes[element] = s }
         }
-        return Output(image: image, png: png, droppedSubhead: fit.droppedSubhead,
+        return Frame(image: image, droppedSubhead: fit.droppedSubhead,
                       headlineSize: fit.size, headlineTruncated: fit.truncated, rects: rects,
                       cardRect: (fit.rects?["card"]).flatMap { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil } ?? .zero,
                       sizes: sizes,
-                      canvas: CGSize(width: image.width / Self.exportScale, height: image.height / Self.exportScale))
+                      canvas: CGSize(width: pixelSize.width / Self.exportScale, height: pixelSize.height / Self.exportScale))
     }
 
     /// The flat card plus one image per element, for the PSD export.
@@ -91,7 +114,9 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         await lock()
         defer { unlock() }
         _ = try await load(content, options)
-        let composite = try await snapshot()
+        // Layer isolation mutates the document. Discard it if a snapshot fails.
+        defer { document = nil }
+        let composite = try await snapshot(paper: options.treatment != .none)
         var layers: [Layer] = []
         for layer in Self.layers {
             let present = try await js("""
@@ -100,7 +125,10 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
                 """) as? Bool ?? false
             guard present else { continue }
             _ = try await js("document.body.dataset.only='\(layer.id)'; true")
-            layers.append(Layer(name: layer.name, image: try await snapshot()))
+            let image = try await snapshot(paper: options.treatment != .none && layer.id == "background")
+            let blend: PSDExporter.BlendMode = layer.id == "image" && (options.treatment == .photocopy || options.treatment == .torn)
+                ? (options.theme == .light ? .multiply : .screen) : .normal
+            layers.append(Layer(name: layer.name, image: image, blendMode: blend))
         }
         _ = try await js("delete document.body.dataset.only; true")
         return (composite, layers)
@@ -114,11 +142,11 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         let showImage = options.showImage && content.image != nil
         var values: [String: String] = [
             "theme": options.theme.rawValue,
+            "shadow": options.logoShadow ? "on" : "",
             "layout": showImage ? "has-image" : "text-only",
-            "shape": (showImage ? options.cardShape : .wide).rawValue,
+            "shape": options.cardShape.rawValue,
             "photo": (showImage ? options.photoShape : .full).rawValue,
-            "align": options.alignments.sorted { $0.key.rawValue < $1.key.rawValue }
-                .map { "align-\($0.key.rawValue)-\($0.value.rawValue)" }.joined(separator: " "),
+            "align": alignmentClasses(options),
             "headline": content.headline.trimmingCharacters(in: .whitespacesAndNewlines),
             "subhead": options.showSubhead ? content.subhead.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             "byline": content.byline.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -136,34 +164,114 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         }
 
         let h = content.headlineFont, b = content.bodyFont
+        let secondary = [("byline", content.bylineFont), ("date", content.dateFont),
+                         ("credit", showImage && options.showCredit ? content.creditFont : nil)]
+        var embedded = [h.css, b.css]
+        var rules = [String]()
+        for (name, font) in secondary {
+            guard let font else { continue }
+            if !font.css.isEmpty && !embedded.contains(font.css) { embedded.append(font.css) }
+            rules.append("""
+              --source-\(name)-font: "\(cssName(font.family))", var(--body-font);
+              --\(name)-weight: \(font.weight);
+              --\(name)-style: \(font.italic ? "italic" : "normal");
+            """)
+        }
+        // These local assets belong to the loaded document, not the per-frame layout CSS.
+        let assets: [(String, String)]
+        switch options.treatment {
+        case .none: assets = []
+        case .torn: assets = [("paper", "clipping.png")]
+        case .notebook: assets = [("binding", "binding.png")]
+        case .photocopy: assets = [("fold", "fold-copy.png"), ("toner", "toner.png")]
+        }
+        if !assets.isEmpty { values["treatment"] = options.treatment.rawValue }
+        if assets.contains(where: { $0.0 == "fold" }) { values["fold"] = "yes" }
+        for (key, file) in assets {
+            guard let data = try? Data(contentsOf: CardResources.url(file)) else {
+                throw RenderError.templateMissing(file)
+            }
+            rules.append("--\(key): url(\"\(ImageTools.dataURI(data, mime: "image/png"))\");")
+        }
         let fonts = """
-            \(h.css)
-            \(b.css)
+            \(embedded.joined(separator: "\n"))
             :root {
+              \(rules.joined(separator: "\n"))
               --headline-font: "\(cssName(h.family))", Georgia, "Times New Roman", serif;
-              --headline-weight: \(max(100, min(900, h.weight)));
+              --headline-weight: \(max(1, min(1000, h.weight)));
               --headline-style: \(h.italic ? "italic" : "normal");
               --body-font: "\(cssName(b.family))", "Helvetica Neue", Helvetica, Arial, sans-serif;
-              --body-weight: \(max(100, min(900, b.weight)));
+              --body-weight: \(max(1, min(1000, b.weight)));
+              --body-style: \(b.italic ? "italic" : "normal");
             }
             html:root {
               --photo-natural: \(String(format: "%.4f", photoRatio(showImage ? content.image : nil)));
-            \(overrides(options))
+            }
+            """
+        return Template.fill(template, values: values, raw: [
+            "css": css, "fonts": fonts, "layoutCSS": layoutCSS(options, showImage: showImage)
+        ])
+    }
+
+    private nonisolated static func alignmentClasses(_ options: CardOptions) -> String {
+        options.alignments.sorted { $0.key.rawValue < $1.key.rawValue }
+            .map { "align-\($0.key.rawValue)-\($0.value.rawValue)" }.joined(separator: " ")
+    }
+
+    private nonisolated static func layoutCSS(_ options: CardOptions, showImage: Bool) -> String {
+        """
+            html:root {
+            \(overrides(options, showImage: showImage))
+            }
+            body.theme-\(options.theme.rawValue) {
+            \(colorOverrides(options))
+              --logo-edge-opacity: \(options.hasLightBackground ? "0.85" : "0");
             }
             \(offsets(options))
             """
-        return Template.fill(template, values: values, raw: ["css": css, "fonts": fonts])
+    }
+
+    private nonisolated static func colorOverrides(_ options: CardOptions) -> String {
+        let palette = options.effectiveColors
+        return ["card-bg", "text", "text-soft", "text-muted"].compactMap { key -> String? in
+            guard let rgb = palette[key] else { return nil }
+            return "--\(key): #" + String(format: "%06x", rgb & 0xffffff) + ";"
+        }.joined(separator: "\n")
     }
 
     /// Fonts and sizes picked by hand, as CSS variables the template reads.
-    private nonisolated static func overrides(_ options: CardOptions) -> String {
+    private nonisolated static func overrides(_ options: CardOptions, showImage: Bool) -> String {
         var lines: [String] = []
+        if let design = options.standardDesign {
+            if let face = design.subheadFace {
+                lines += [
+                    "--subhead-font: \"\(cssName(face.family))\", var(--body-font);",
+                    "--subhead-weight: \(face.weight);",
+                    "--subhead-style: \(face.italic ? "italic" : "normal");"
+                ]
+            }
+            let widePhoto = showImage && options.cardShape == .wide
+            let cap = showImage ? design.photoMax + (widePhoto ? 0 : 4) : design.maxSize
+            let subhead = design.subhead - (widePhoto ? 4 : (showImage ? 2 : 0))
+            lines += [
+                "--stack-gap: \(design.spacing)px;", "--subhead-wrap: balance;",
+                "--preset-max: \(cap);", "--headline-leading: \(design.leading);",
+                "--headline-tracking: \(design.tracking);", "--subhead-size: \(subhead)px;",
+                "--meta-size: \(design.meta)px;", "--credit-size: \(design.credit)px;",
+                "--byline-weight: \(design.body.family == "Helvetica Neue" ? 700 : 600);"
+            ]
+        }
+        if let percent = options.sizes[.logo], percent.isFinite {
+            let range = CardElement.logo.sizeRange
+            let scale = min(max(percent, range.lowerBound), range.upperBound) / 100
+            lines.append("--logo-scale: \(scale);")
+        }
         for element in CardElement.text {
             if let size = options.sizes[element], size.isFinite {
                 let range = element.sizeRange
                 lines.append("--\(element.rawValue)-size\(element == .headline ? "-fixed" : ""): \(String(format: "%.1f", min(max(size, range.lowerBound), range.upperBound)))px;")
             }
-            if let family = options.fonts[element].map(cssName), !family.isEmpty {
+            if !options.editorial, let family = options.fonts[element].map(cssName), !family.isEmpty {
                 let fallback = element == .headline ? "Georgia, serif" : "\"Helvetica Neue\", Helvetica, Arial, sans-serif"
                 lines.append("--\(element.rawValue)-font: \"\(family)\", \(fallback);")
             }
@@ -202,19 +310,85 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         var sizes: [String: Double]?
     }
 
+    // Reuse the current page only when its text, embedded assets and visible
+    // sections match. Layout CSS can change without decoding every asset again.
+    private var document: (content: CardContent, options: CardOptions, fit: Fit)?
+
     private func load(_ content: CardContent, _ options: CardOptions) async throws -> Fit {
-        let html = try Self.html(content, options: options)
         let view = try await preparedWebView()
+        let previous = document
+        document = nil
+        if let previous, previous.content == content,
+           previous.options.treatment == options.treatment,
+           previous.options.showImage == options.showImage,
+           previous.options.showSubhead == options.showSubhead,
+           previous.options.showCredit == options.showCredit {
+            if previous.options == options {
+                document = previous
+                return previous.fit
+            }
+            let photo = options.showImage && content.image != nil
+            let shape = "shape-\(options.cardShape.rawValue) photo-\((photo ? options.photoShape : .full).rawValue)"
+            let theme = "theme-\(options.theme.rawValue) " + (photo ? "has-image" : "text-only")
+            _ = try await view.callAsyncJavaScript("""
+                document.documentElement.className = rootClasses;
+                document.body.className = bodyClasses;
+                document.getElementById('layout-css').textContent = css;
+                document.body.style.removeProperty('--headline-lines');
+                document.documentElement.style.removeProperty('--headline-size');
+                const sub = document.getElementById('subhead');
+                if (sub) sub.style.display = '';
+                void document.body.offsetHeight;
+                await document.fonts.ready;
+                """, arguments: [
+                    "rootClasses": shape + " " + Self.alignmentClasses(options),
+                    "bodyClasses": theme + (options.logoShadow ? " logo-shadow" : ""),
+                    "css": Self.layoutCSS(options, showImage: photo)
+                ], contentWorld: .page)
+            if options.cardShape != previous.options.cardShape { try await matchCanvas(view) }
+        } else {
+            try await loadPage(view, content, options)
+        }
+        let json = try await js(Self.fitScript) as? String ?? ""
+        let fit = try JSONDecoder().decode(Fit.self, from: Data(json.utf8))
+        document = (content, options, fit)
+        return fit
+    }
+
+    private func loadPage(_ view: WKWebView, _ content: CardContent, _ options: CardOptions) async throws {
+        let html = try Self.html(content, options: options)
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             loading = c
             view.loadHTMLString(html, baseURL: nil)
         }
         try await matchCanvas(view)
-        // Embedded fonts decode asynchronously; wait so the text is measured in the right face.
-        _ = try? await view.callAsyncJavaScript("await document.fonts.ready; return true;", contentWorld: .page)
-        let json = try await js(Self.fitScript) as? String ?? ""
-        return (try? JSONDecoder().decode(Fit.self, from: Data(json.utf8)))
-            ?? Fit(size: 0, droppedSubhead: false, truncated: false)
+        // Navigation completion does not guarantee that embedded images are ready to paint.
+        // Wait for decoding before fitting the text and taking the first snapshot.
+        let ready = try await view.callAsyncJavaScript("""
+            const images = Array.from(document.images);
+            // CSS masks and textures are absent from document.images. Decode both
+            // before WebKit snapshots the first frame, when a pending mask hides the card.
+            if (document.querySelector('.canvas.treated')) {
+                const style = getComputedStyle(document.documentElement);
+                for (const key of ['--paper', '--binding', '--toner', '--fold']) {
+                    const value = style.getPropertyValue(key).trim();
+                    if (!value) continue;
+                    const image = new Image();
+                    image.decoding = 'sync';
+                    image.src = value.slice(4, -1).replace(/^["']|["']$/g, '');
+                    images.push(image);
+                }
+            }
+            await Promise.all([document.fonts.ready, ...images.map(async image => {
+                try { await image.decode(); } catch {
+                    // Some formats can already be displayed even if decode() rejects.
+                }
+            })]);
+            return images.every(image => image.complete && image.naturalWidth > 0);
+            """, contentWorld: .page)
+        guard ready as? Bool == true else {
+            throw RenderError.loadFailed("An image could not be decoded.")
+        }
     }
 
     /// The template decides how big the card is (card.css sets the canvas per shape), so the
@@ -276,16 +450,32 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
         return view
     }
 
-    private func snapshot() async throws -> CGImage {
+    private func snapshot(preview: Bool = false, paper: Bool) async throws -> CGImage {
+        // WebKit can return a transparent frame while uploading a decoded CSS mask.
+        // Only the paper and composite must be opaque at the center.
+        for attempt in 0...3 {
+            let image = try await capture(preview: preview)
+            guard paper else { return image }
+            let center = CGRect(x: image.width / 2, y: image.height / 2, width: 1, height: 1)
+            if let pixel = image.cropping(to: center), RGBABitmap(pixel)?.pixels.last == 255 { return image }
+            if attempt < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        throw RenderError.snapshotFailed
+    }
+
+    private func capture(preview: Bool) async throws -> CGImage {
         guard let view = webView else { throw RenderError.snapshotFailed }
         let config = WKSnapshotConfiguration()
+        let divisor = preview ? Self.exportScale : 1
+        let width = pixelSize.width / divisor, height = pixelSize.height / divisor
+        if preview { config.snapshotWidth = NSNumber(value: Double(view.bounds.width) / Double(divisor)) }
         config.rect = view.bounds
         config.afterScreenUpdates = true
         let image = try await view.takeSnapshot(configuration: config)
         var rect = NSRect(origin: .zero, size: image.size)
         guard let cg = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { throw RenderError.snapshotFailed }
-        if cg.width == pixelSize.width && cg.height == pixelSize.height { return cg }
-        guard let fixed = ImageTools.resized(cg, width: pixelSize.width, height: pixelSize.height) else { throw RenderError.snapshotFailed }
+        if cg.width == width && cg.height == height { return cg }
+        guard let fixed = ImageTools.resized(cg, width: width, height: height) else { throw RenderError.snapshotFailed }
         return fixed
     }
 
@@ -320,6 +510,7 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         loading?.resume(throwing: RenderError.loadFailed("the renderer stopped"))
         loading = nil
+        document = nil
         self.webView = nil
         self.window = nil
     }
@@ -347,7 +538,7 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
       if (!h || !main || !stack) return JSON.stringify({ size: 0, droppedSubhead: false, truncated: false });
       var cs = getComputedStyle(body);
       var num = function (name, fallback) { var v = parseFloat(cs.getPropertyValue(name)); return isNaN(v) ? fallback : v; };
-      var maxSize = num('--headline-max', 80), minSize = num('--headline-min', 36), maxLines = num('--headline-lines', 4);
+      var maxSize = num('--preset-max', num('--headline-max', 80)), minSize = num('--headline-min', 36), maxLines = num('--headline-lines', 4);
       var lines = function () {
         return Math.round(h.getBoundingClientRect().height / parseFloat(getComputedStyle(h).lineHeight));
       };
@@ -391,12 +582,19 @@ public final class CardRenderer: NSObject, WKNavigationDelegate {
       ['logo', 'headline', 'subhead', 'image', 'credit', 'meta'].forEach(function (id) {
         var e = document.querySelector('.layer-' + id);
         if (!e || getComputedStyle(e).display === 'none') return;
+        // Empty text containers can still have padding and a nonzero layout box.
+        if (!e.textContent.trim() && !e.querySelector('img')) return;
         var r = e.getBoundingClientRect();
+        if (!r.width || !r.height) return;
         rects[id] = [r.left, r.top, r.width, r.height];
-        sizes[id] = parseFloat(getComputedStyle(e).fontSize);
+        sizes[id] = id === 'logo' ? (parseFloat(getComputedStyle(e).getPropertyValue('--logo-scale')) || 1) * 100
+                                  : parseFloat(getComputedStyle(e).fontSize);
       });
       var card = document.querySelector('.card');
       if (card) { var c = card.getBoundingClientRect(); rects.card = [c.left, c.top, c.width, c.height]; }
+      if (rects.image && rects.card && card.closest('.notebook')) {
+        card.style.setProperty('--rule-offset', (rects.card[1] - rects.image[1]) + 'px');
+      }
       return JSON.stringify({ size: Math.round(size), droppedSubhead: dropped, truncated: truncated, rects: rects, sizes: sizes });
     })()
     """#

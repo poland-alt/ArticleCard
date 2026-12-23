@@ -10,10 +10,16 @@ public enum PSDError: LocalizedError {
 /// card element, plus the flattened card for apps that only read the preview.
 /// Text layers are rasterised in this version.
 public enum PSDExporter {
+    public enum BlendMode: String, Sendable {
+        case normal = "norm", multiply = "mul ", screen = "scrn"
+    }
+
     public struct Layer {
         public let name: String
         public let image: CGImage
-        public init(name: String, image: CGImage) {
+        public let blendMode: BlendMode
+        public init(name: String, image: CGImage, blendMode: BlendMode = .normal) {
+            self.blendMode = blendMode
             self.name = name
             self.image = image
         }
@@ -66,7 +72,7 @@ public enum PSDExporter {
                 channelData.append(packed)
             }
             records.ascii("8BIM")
-            records.ascii("norm")
+            records.ascii(layer.blendMode.rawValue)
             records.u8(255)              // opacity
             records.u8(0)                // clipping
             records.u8(0)                // flags: visible

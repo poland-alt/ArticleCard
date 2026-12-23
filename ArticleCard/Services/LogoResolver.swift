@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// Pulls logo candidates found on a page and picks the best one.
 public enum LogoResolver {
-    static let maxDownloadBytes = 3_000_000
+    public static let maxDownloadBytes = 3_000_000
     static let allowedTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/x-icon", "image/avif"]
 
     /// Vector first, then the largest proper logo image, with site icons as the last resort.

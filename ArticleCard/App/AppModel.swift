@@ -13,6 +13,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var options = CardOptions()
     @Published private(set) var isManual = false
 
+    @Published private(set) var cardID = UUID()
+
     // Preview
     @Published private(set) var preview: NSImage?
     /// Where each element sits in the preview and how big its text is, from the last render.
@@ -93,8 +95,9 @@ final class AppModel: ObservableObject {
     }
 
     func start(with text: String) {
-        ignoreNextLinkChange = true
-        link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        ignoreNextLinkChange = link != trimmed
+        link = trimmed
         load()
     }
 
@@ -111,7 +114,7 @@ final class AppModel: ObservableObject {
         status = "Loading the page…"
         pipeline.aiFallback = AppSettings.neverUseAI ? nil : .standard()
         loadTask = Task {
-            defer { isLoading = false }
+            defer { if !Task.isCancelled { isLoading = false } }
             do {
                 let prepared = try await pipeline.prepare(url)
                 guard !Task.isCancelled else { return }
@@ -137,27 +140,42 @@ final class AppModel: ObservableObject {
     func startManual(domain: String? = nil) {
         loadTask?.cancel()
         isLoading = true
-        Task {
+        if domain != nil { link = "" }
+        loadTask = Task {
             let prepared = await pipeline.prepareManual(link: CardPipeline.parseLink(link), domain: domain)
+            guard !Task.isCancelled else { return }
             adopt(prepared, manual: true)
             isLoading = false
             linkMessage = ""
             offerManual = false
-            status = "Type the fields in on the right."
+            status = ""
         }
     }
 
     private func adopt(_ prepared: PreparedCard, manual: Bool) {
+        cardID = UUID()
+        lastEdit = nil
+        preview = nil
+        previewFile = nil
+        elementRects = [:]
+        customLogoError = ""
         card = prepared
         isManual = manual
         var fresh = CardOptions()
+        typographyDomain = prepared.article.domain
+        if let saved = savedTypography {
+            fresh.editorial = saved.editorial
+            fresh.standardStyle = saved.standardStyle
+            fresh.fonts = saved.fonts.filter { Self.fontFamilies.contains($0.value) }
+        }
         fresh.theme = options.theme
         fresh.cardShape = options.cardShape          // format choices carry over to the next article
         fresh.photoShape = options.photoShape
         fresh.alignments = options.alignments
+        inspector = .content
         selectedElement = nil
         fresh.showSubhead = true
-        fresh.showImage = false
+        fresh.showImage = prepared.image != nil
         fresh.showCredit = true
         options = fresh
         undoManager?.removeAllActions()
@@ -172,6 +190,8 @@ final class AppModel: ObservableObject {
             status = ""
             return
         }
+        renderTask?.cancel()
+        liveRendering = false
         card = nil
         preview = nil
         previewFile = nil
@@ -217,6 +237,32 @@ final class AppModel: ObservableObject {
 
     func isAIFilled(_ name: String) -> Bool { card?.article.aiFilled.contains(name) ?? false }
 
+    @Published var showGuides = true
+    @Published var inspector: InspectorTab = .content
+
+    func applyStyle(_ style: CardOptions) {
+        var next = options
+        next.theme = style.theme
+        next.logoShadow = style.logoShadow
+        next.treatment = style.treatment
+        if style.editorial { next.standardInks = style.standardInks }
+        else { next.colors = style.colors }
+        next.sizes = style.sizes
+        next.fonts = style.fonts
+        next.editorial = style.editorial
+        next.standardStyle = style.standardStyle
+        apply(card, next, undoName: "Apply Style")
+    }
+
+    func setStandardInks(_ inks: [String: StandardStyle.Ink]?) {
+        option(\.standardInks, "Change Text Shades").wrappedValue = inks
+    }
+
+    func setColors(_ colors: [String: UInt32]?) {
+        option(\.colors, "Change Colors").wrappedValue = colors
+    }
+
+    var logoShadow: Binding<Bool> { option(\.logoShadow, options.logoShadow ? "Remove Drop Shadow from Logo" : "Add Drop Shadow to Logo") }
     var theme: Binding<CardTheme> { option(\.theme, "Change Theme") }
     var showSubhead: Binding<Bool> { option(\.showSubhead, "Change Subhead") }
     var showImage: Binding<Bool> { option(\.showImage, "Change Article Image") }
@@ -230,10 +276,51 @@ final class AppModel: ObservableObject {
                     self.apply(self.card, next, undoName: "Align \(element.label)")
                 })
     }
+    var treatment: Binding<CardTreatment> { option(\.treatment, "Change Treatment") }
     var cardShape: Binding<CardShape> { option(\.cardShape, "Change Card Shape") }
     var photoShape: Binding<PhotoShape> { option(\.photoShape, "Change Photo Shape") }
 
     // MARK: Fonts and sizes, one per text element
+
+    var standardStyle: Binding<StandardStyle> { option(\.standardStyle, "Change Standard Style") }
+
+    func resetDesignOverrides() {
+        var next = options
+        next.sizes = [:]
+        next.standardInks = nil
+        apply(card, next, undoName: "Reset Sizes and Colors")
+    }
+
+    var editorial: Binding<Bool> { option(\.editorial, "Change Typography") }
+
+    // These are personal overrides. Keep the shared logo library and its detected fonts intact.
+    private var typographyDomain = ""
+    private var typographyKey: String { "typography." + typographyDomain }
+    var savedTypography: CardOptions? {
+        guard Domain.isValid(typographyDomain), let data = UserDefaults.standard.data(forKey: typographyKey) else { return nil }
+        return try? JSONDecoder().decode(CardOptions.self, from: data)
+    }
+
+    func saveTypography() {
+        guard Domain.isValid(typographyDomain) else { return }
+        var preferences = CardOptions()
+        preferences.editorial = options.editorial
+        preferences.standardStyle = options.standardStyle
+        preferences.fonts = options.fonts
+        guard let data = try? JSONEncoder().encode(preferences) else { return }
+        UserDefaults.standard.set(data, forKey: typographyKey)
+        status = "Saved typography for \(typographyDomain)."
+        objectWillChange.send()
+    }
+
+    func resetTypography() {
+        UserDefaults.standard.removeObject(forKey: typographyKey)
+        var next = options
+        next.editorial = false
+        next.fonts = [:]
+        apply(card, next, undoName: "Reset Card Fonts")
+        status = "Using automatic fonts for \(typographyDomain)."
+    }
 
     /// Font families installed on this Mac, for the font menus.
     static let fontFamilies: [String] = NSFontManager.shared.availableFontFamilies
@@ -253,7 +340,13 @@ final class AppModel: ObservableObject {
 
     /// The font an element uses when none is picked.
     func automaticFont(_ element: CardElement) -> String {
-        (element == .headline ? card?.headlineFont.family : card?.bodyFont.family) ?? ""
+        guard let card else { return "" }
+        switch element {
+        case .headline: return card.headlineFont.family
+        case .meta: return card.bylineFont?.family ?? card.dateFont?.family ?? card.bodyFont.family
+        case .credit: return card.creditFont?.family ?? card.bodyFont.family
+        default: return card.bodyFont.family
+        }
     }
 
     /// The size an element is drawn at: the one picked, else the one the card chose.
@@ -272,7 +365,7 @@ final class AppModel: ObservableObject {
                     // Sliding is one undo step, not one per pixel.
                     let key = "size-\(element.rawValue)"
                     let continuing = self.lastEdit.map { $0.field == key && Date().timeIntervalSince($0.at) < 2 } ?? false
-                    self.apply(self.card, next, undoName: "Change \(element.label) Size", registerUndo: !continuing)
+                    self.apply(self.card, next, undoName: "Change \(element.label) Size", registerUndo: !continuing, liveSize: true)
                     self.lastEdit = (key, Date())
                 })
     }
@@ -307,7 +400,7 @@ final class AppModel: ObservableObject {
         guard let start = moveStart else { return }
         moveStart = nil
         let moved = options
-        guard moved != start.options else { return }
+        guard moved != start.options else { scheduleRender(); return }
         options = start.options
         lastEdit = nil
         apply(card, moved, undoName: "Move \(element.label)")
@@ -317,6 +410,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var selectedElement: CardElement?
 
     func select(_ element: CardElement?) {
+        if let element {
+            switch element {
+            case .image: inspector = .layout
+            case .logo: inspector = .design
+            default: if inspector != .layout { inspector = .design }
+            }
+        }
         selectedElement = element
         // Take the keyboard away from any text field, so the arrow keys reach the card.
         if element != nil { NSApp.keyWindow?.makeFirstResponder(nil) }
@@ -356,7 +456,7 @@ final class AppModel: ObservableObject {
                 })
     }
 
-    private func apply(_ newCard: PreparedCard?, _ newOptions: CardOptions, undoName: String, registerUndo: Bool = true) {
+    private func apply(_ newCard: PreparedCard?, _ newOptions: CardOptions, undoName: String, registerUndo: Bool = true, liveSize: Bool = false) {
         let oldCard = card, oldOptions = options
         if registerUndo, let undoManager {
             undoManager.registerUndo(withTarget: self) { model in
@@ -367,54 +467,107 @@ final class AppModel: ObservableObject {
         }
         card = newCard
         options = newOptions
-        scheduleRender()
+        if liveSize {
+            renderLive(fileDeadline: .now + .milliseconds(300))
+        } else {
+            scheduleRender()
+        }
     }
 
     // MARK: - Preview
 
     private func scheduleRender(immediately: Bool = false) {
+        previewFile = nil
         renderTask?.cancel()
+        liveRendering = false
         renderTask = Task {
             if !immediately { try? await Task.sleep(nanoseconds: 120_000_000) }
             guard !Task.isCancelled else { return }
-            await renderOnce(writeFile: true)
+            await renderOnce(.both)
         }
     }
 
     private var liveRendering = false
     private var livePending = false
+    private var fileDeadline: ContinuousClock.Instant?
 
     /// For dragging: redraws straight away, and again as soon as that finishes if more
     /// changes arrived meanwhile, so the preview follows the pointer without a queue building up.
-    private func renderLive() {
+    private func renderLive(fileDeadline: ContinuousClock.Instant? = nil) {
+        previewFile = nil
+        self.fileDeadline = fileDeadline
         if liveRendering { livePending = true; return }
         liveRendering = true
         renderTask?.cancel()
-        Task {
-            await renderOnce(writeFile: false)
+        renderTask = Task {
+            repeat {
+                livePending = false
+                await renderOnce(.preview)
+                guard !Task.isCancelled else { return }
+            } while livePending
             liveRendering = false
-            if livePending { livePending = false; renderLive() }
+            // A new edit cancels this wait. Measure from the last slider change,
+            // even if it arrived while an earlier frame was still rendering.
+            guard let deadline = self.fileDeadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            await renderOnce(.file)
         }
     }
 
-    private func renderOnce(writeFile: Bool) async {
+    private enum RenderPass { case preview, file, both }
+
+    private func renderOnce(_ pass: RenderPass) async {
         guard let card else { return }
+        let id = cardID
         let options = self.options
-        guard let (output, warnings) = try? await pipeline.render(card, options: options), !Task.isCancelled else { return }
+        let (content, warnings) = card.content(options)
+        do {
+            if pass != .file {
+                let frame = try await pipeline.renderer.preview(content, options: options)
+                guard !Task.isCancelled, id == cardID, hasCard else { return }
+                display(frame, warnings: warnings)
+            }
+            guard pass != .preview else { return }
+            let full = try await pipeline.renderer.render(content, options: options)
+            guard !Task.isCancelled, id == cardID, hasCard else { return }
+            preview = NSImage(cgImage: full.image, size: full.canvas)
+            let name = CardPipeline.fileName(for: card.article, options: options) + ".png"
+            let file = await dragFiles.write(full.png, name: name)
+            guard !Task.isCancelled, id == cardID, hasCard else { return }
+            previewFile = file
+        } catch {
+            guard !Task.isCancelled, id == cardID, hasCard else { return }
+            status = error.localizedDescription
+        }
+    }
+
+    private func display(_ output: CardRenderer.Frame, warnings: [String]) {
         preview = NSImage(cgImage: output.image, size: output.canvas)
         elementRects = output.rects
+        if let selectedElement, output.rects[selectedElement] == nil { self.selectedElement = nil }
         cardRect = output.cardRect
         elementSizes = output.sizes
         canvasSize = output.canvas
         logoMessages = warnings
         headlineMessage = output.headlineTruncated ? "Too long to fit, so it has been cut short." : ""
         subheadMessage = output.droppedSubhead ? "Left out: there was not enough room on the card." : ""
-        guard writeFile else { return }
-        // A real file behind the preview, so it can be dragged straight into a video editor.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ArticleCard Drag", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(CardPipeline.fileName(for: card.article, options: options) + ".png")
-        if (try? output.png.write(to: file, options: .atomic)) != nil { previewFile = file }
+    }
+
+    // Serialize writes so older edits cannot overwrite newer files.
+    private let dragFiles = DragFiles()
+    private actor DragFiles {
+        func write(_ png: Data, name: String) -> URL? {
+            guard !Task.isCancelled else { return nil }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ArticleCard Drag", isDirectory: true)
+            let file = folder.appendingPathComponent(name)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try png.write(to: file, options: .atomic)
+                return file
+            } catch { return nil }
+        }
     }
 
     // MARK: - Export
@@ -463,6 +616,57 @@ final class AppModel: ObservableObject {
                 status = "Exported " + [pngURL, psdURL].compactMap { $0?.lastPathComponent }.joined(separator: " and ")
             } catch {
                 status = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Per-card logo
+
+    @Published private(set) var choosingLogo = false
+    @Published private(set) var customLogoError = ""
+
+    var useCustomLogo: Binding<Bool> {
+        Binding(get: { self.card?.useCustomLogo == true }, set: { enabled in
+            guard var next = self.card, next.customLogo != nil, next.useCustomLogo != enabled else { return }
+            next.useCustomLogo = enabled
+            self.customLogoError = ""
+            self.apply(next, self.options, undoName: enabled ? "Use Custom Logo" : "Restore Original Logo")
+        })
+    }
+
+    func chooseCardLogo() {
+        guard hasCard, !choosingLogo else { return }
+        let id = cardID
+        let panel = NSOpenPanel()
+        panel.title = "Choose Logo for This Card"
+        panel.prompt = "Choose Logo"
+        panel.allowedContentTypes = [.png, .svg, .jpeg, .webP, .gif]
+        panel.message = "PNG, SVG, JPEG, WebP or GIF up to 3 MB. The publication library stays unchanged."
+        guard panel.runModal() == .OK, let url = panel.url, id == cardID else { return }
+        customLogoError = ""
+        choosingLogo = true
+        Task {
+            defer { choosingLogo = false }
+            do {
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                let data = try file.read(upToCount: LogoResolver.maxDownloadBytes + 1) ?? Data()
+                guard data.count <= LogoResolver.maxDownloadBytes else {
+                    customLogoError = "Choose a logo of 3 MB or less."
+                    return
+                }
+                let logo = await LogoResolver.prepare(data, sourceURL: "", label: url.lastPathComponent)
+                guard id == cardID, var next = card else { return }
+                guard let logo else {
+                    customLogoError = "Couldn’t use this image. Try a PNG, SVG, JPEG, WebP or GIF at least 16 × 8 pixels."
+                    return
+                }
+                next.customLogo = logo
+                next.useCustomLogo = true
+                lastEdit = nil
+                apply(next, options, undoName: "Choose Logo")
+            } catch {
+                customLogoError = "Couldn’t read the logo. \(error.localizedDescription)"
             }
         }
     }

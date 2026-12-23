@@ -1,6 +1,6 @@
 # Article Card
 
-A Mac app that turns an article link into a 16:9 card (publication logo, headline, subhead, byline and date) for use as an on-screen asset in videos. Cards export as transparent PNGs (3200 × 1800 for the standard 16:9 card), or as layered Photoshop files.
+A Mac app that turns an article link into a card (publication logo, headline, subhead, byline and date) for use as an on-screen asset in videos. Cards export as transparent PNGs (3200 × 1800 for the standard 16:9 card), or as layered Photoshop files.
 
 Making a card uses no AI and no paid service.
 
@@ -28,7 +28,7 @@ You only do this once per Mac. Later versions install themselves through **Artic
 
 1. Copy an article link and press **Command-V**, or drop the link onto the window.
 2. The card appears in the preview exactly as it will export. Fix any field in the panel on the right; every change redraws the card.
-3. Tick **Subhead**, **Article image** and **Photo credit** as wanted, and pick **Light** or **Dark**. Under **Alignment**, each part of the card (logo, headline, subhead, photo, credit, byline) can be set left, centre or right. With the article image on, **Card shape** makes the whole card 4:5, 3:4 or 1:1 instead of 16:9, and the photo is shown whole, never cropped, unless **Photo shape** is set to crop it to 4:5, 3:4 or 1:1. On the 16:9 card the photo sits beside the text. Under **Fonts and Sizes**, each piece of text has its own font menu and size slider; **Auto** returns to the size the card picks.
+3. Tick **Subhead**, **Article image** and **Photo credit** as wanted, and pick **Light** or **Dark**. Under **Alignment**, each part of the card (logo, headline, subhead, photo, credit, byline) can be set left, centre or right. Choose 16:9, 4:5, 3:4 or 1:1 in **Layout → Card shape** with or without a photo. With the article image on, **Photo shape** controls cropping independently. On the 16:9 card the photo sits beside the text. Under **Fonts and Sizes**, each piece of text has its own font menu and size slider; **Auto** returns to the size the card picks.
 4. Drag the logo, headline, subhead, photo, credit or byline in the preview to move it. Guide lines appear and the part snaps when it lines up with the card's centre or edges, with another part, or with its original place; hold **Command** to move freely. Click a part and use the arrow keys to nudge it one pixel at a time, or ten with **Shift**. **Reset Positions** puts everything back.
 5. Press **Return** (or **Command-E**) to export the PNG, or drag **Drag Card Out** at the corner of the preview into your video editor.
 
@@ -60,7 +60,7 @@ The library lives in the app's Application Support folder, so updates never over
   fonts/               fonts fetched from Google Fonts
 ```
 
-Article images are never saved. News photos are usually licensed, so including one is a choice made on each card.
+The Mac app includes the article image by default when available. Turn off **Content → Article image** for a text-only card. The library never stores article images.
 
 ### Logos and themes
 
@@ -68,9 +68,13 @@ A logo that is a single colour is repainted when only the wrong shade is saved, 
 
 ### Fonts
 
-Each card tries to match the publication's typeface, in this order: the font saved for the publication, the same font installed on this Mac, the same font from Google Fonts, then the closest free look-alike. The panel names the font and says whether it is an exact match or a look-alike. The app never copies font files from a publisher's site.
+**Design → Typography** offers **Match Publication** for source matching and **Standard Style** for four presets. Traditional pairs Charter Bold with Helvetica Neue. Modern uses Avenir Next Demi Bold and Regular. Literary uses an upright Baskerville headline, a Baskerville Italic subhead and Gill Sans for the byline, date and credit. Bulletin pairs Avenir Next Condensed Bold with Helvetica Neue.
 
-The look-alike table is `ArticleCard/Resources/lookalike-fonts.json`. To override one publication's font: `article-card font set nytimes.com "Playfair Display"`.
+In Standard Style, the theme sets a white or charcoal background. Choose from five grayscale shades for each text role under **Colors**. These choices adapt to the theme and stay separate from custom colors in Match Publication. **Reset Sizes and Colors to Preset** restores automatic sizing and the preset’s text shades.
+
+Select individual installed families under Fonts and Sizes in Match Publication mode. After changing a font or choosing Standard Style, **Save Fonts for Site** remembers that choice for this domain on this Mac. **Reset** clears the local override. These preferences are independent of the shared logo library.
+
+For automatic matching, the app checks saved families, the page’s own font stack, then the curated substitutes in `ArticleCard/Resources/lookalike-fonts.json`. It checks installed faces and Google Fonts for the requested weight and style. If the exact weight is unavailable, it prefers the closest real weight in the same style. Oblique text requests an italic face. The renderer disables synthetic bold and italics. It never copies font files from a publisher’s site.
 
 ### Optional AI fallback
 
@@ -189,3 +193,15 @@ Off by default. Adding the `DEVELOPER_ID_*` and `NOTARY_*` secrets listed at the
 - Exact colours for the light and dark themes (set at the top of `card.css`).
 - Which look-alike fonts to use for proprietary typefaces (`lookalike-fonts.json`).
 - Whether to save per-publication defaults for the subhead, image and credit choices (not saved today).
+
+### Trying the redesigned editor
+
+Run `scripts/build-preview.sh` to make `build/Article Card Preview.app`. This local build uses a separate app identifier, library and preferences. Use Settings → Library to import an exported publication library. Automatic updates are disabled for this build.
+
+Paste a link or choose **Enter Manually**. If you have saved publications, select one from the menu to use its logo and fonts, or choose **Blank Card**. Use the sidebar to manage saved publications.
+
+- **Content** has the article text, publication name and available photo options. Under **Logo**, choose a local PNG, SVG, JPEG, WebP or GIF up to 3 MB. Toggle **Use custom logo on this card** to compare with the original. The selected file keeps its colors in both themes and is excluded from library saves.
+- **Design** has the theme, custom colors, typography, saved styles and publication logo. Choose **Add Drop Shadow to Logo** for a shadow that follows the logo or publication lettering. The shadow is black in Light mode and white in Dark mode. A style stores the theme, logo shadow, colors, manual font choices and sizes locally. Automatic fonts still follow the publication.
+- **Layout** has alignment, card shape, optional photo cropping, snapping and position reset. Under **Format → Paper**, choose **None**, **Torn** (torn newsprint), **Ruled** (notebook) or **Copy** (photocopy). Ruled adds blue ruling, a red margin and a torn binding. Copy gives the entire card a monochrome finish with halftone photos and lightly distressed ink. New cards start with **None**. Saved styles include the treatment. Select a part in the preview to see its controls.
+
+The strip below the canvas controls zoom and the preview background. Use a trackpad or scroll bars to navigate enlarged previews. Background and zoom have no effect on exports. Drag the PNG into an editor from **Drag Card Out**.

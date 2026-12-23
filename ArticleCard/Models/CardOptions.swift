@@ -1,5 +1,27 @@
 import Foundation
 
+public enum CardTreatment: String, Codable, CaseIterable, Sendable {
+    case none, torn, notebook, photocopy
+
+    public var shortLabel: String {
+        switch self {
+        case .none: return "None"
+        case .torn: return "Torn"
+        case .notebook: return "Ruled"
+        case .photocopy: return "Copy"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .none: return "None"
+        case .torn: return "Torn Newsprint"
+        case .notebook: return "Notebook"
+        case .photocopy: return "Photocopy"
+        }
+    }
+}
+
 public enum CardTheme: String, Codable, CaseIterable, Sendable {
     case light, dark
 }
@@ -37,9 +59,10 @@ public enum CardElement: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Smallest and largest text size, in template pixels (the card is 1600 wide).
+    /// Logo scale in percent, or text size in template pixels.
     public var sizeRange: ClosedRange<Double> {
         switch self {
+        case .logo: return 25...200
         case .headline: return 24...160
         case .subhead: return 14...72
         case .meta: return 12...56
@@ -66,10 +89,56 @@ public struct CardOptions: Codable, Equatable, Sendable {
     public var showSubhead = true
     public var showImage = false
     public var showCredit = true
+    // Older saved styles omit this key. Treat absence as shadow off.
+    private var logoShadowEnabled: Bool?
+    public var logoShadow: Bool {
+        get { logoShadowEnabled ?? false }
+        set { logoShadowEnabled = newValue ? true : nil }
+    }
+    // Missing in saved styles from before the preset picker.
+    private var preset: StandardStyle?
+    public var standardStyle: StandardStyle {
+        get { preset ?? .traditional }
+        set { preset = newValue == .traditional ? nil : newValue }
+    }
+    public var standardDesign: StandardStyle.Design? { editorial ? standardStyle.design : nil }
+    public var standardInks: [String: StandardStyle.Ink]?
+    public var effectiveColors: [String: UInt32] {
+        guard let design = standardDesign else { return colors ?? [:] }
+        let defaults: [String: StandardStyle.Ink] = [
+            "text": design.headlineInk, "text-soft": design.subheadInk, "text-muted": .muted
+        ]
+        return defaults.reduce(into: [:]) { result, item in
+            result[item.key] = (standardInks?[item.key] ?? item.value).rgb(theme)
+        }
+    }
+
+    public var hasLightBackground: Bool {
+        guard let rgb = effectiveColors["card-bg"] else { return theme == .light }
+        let red = Int((rgb >> 16) & 255), green = Int((rgb >> 8) & 255), blue = Int(rgb & 255)
+        return 299 * red + 587 * green + 114 * blue >= 155_000
+    }
+
+    private var useEditorial: Bool?
+    public var editorial: Bool {
+        get { useEditorial ?? false }
+        set { useEditorial = newValue ? true : nil }
+    }
+    public var colors: [String: UInt32]?
     public var theme: CardTheme = .light
-    /// Card and photo shapes apply only to a card with an image; a text-only card is 16:9.
+    /// Card shape applies independently of the optional photo crop.
     public var cardShape: CardShape = .wide
     public var photoShape: PhotoShape = .full
+    // Read the original checkbox from existing styles. New cards start clean.
+    private var tornPaper: Bool?
+    private var paperStyle: CardTreatment?
+    public var treatment: CardTreatment {
+        get { paperStyle ?? (tornPaper == true ? .torn : .none) }
+        set {
+            tornPaper = nil
+            paperStyle = newValue == .none ? nil : newValue
+        }
+    }
     /// Alignments picked by hand. Missing means the template's own (see `alignment(of:)`).
     public var alignments: [CardElement: CardAlignment] = [:]
 
@@ -80,7 +149,7 @@ public struct CardOptions: Codable, Equatable, Sendable {
     }
     /// Elements dragged away from their place in the template.
     public var offsets: [CardElement: CardOffset] = [:]
-    /// Text sizes picked by hand, in template pixels. Missing means the template's own size
+    /// Text sizes in template pixels and logo scale in percent. Missing means the template's own size
     /// (for the headline, the size the auto-fit step picks).
     public var sizes: [CardElement: Double] = [:]
     /// Font families picked by hand. Missing means the publication's font.
@@ -105,6 +174,7 @@ public struct ResolvedFont: Equatable, Sendable {
     public var match: FontMatch
     /// `@font-face` rules with embedded data, empty for installed fonts.
     public var css: String
+    var diagnostics: [String] = []
 
     public init(wanted: String, family: String, weight: Int, italic: Bool = false, match: FontMatch, css: String = "") {
         self.wanted = wanted
@@ -115,13 +185,15 @@ public struct ResolvedFont: Equatable, Sendable {
         self.css = css
     }
 
+    public var faceLabel: String { "\(family) · \(weight)" + (italic ? " italic" : "") }
+
     public var summary: String {
         switch match {
-        case .saved: return "\(family) (saved for this publication)"
-        case .installed: return "\(family) (exact match, installed on this Mac)"
-        case .google: return "\(family) (exact match, Google Fonts)"
-        case .lookAlike: return "\(family) (look-alike for \(wanted))"
-        case .system: return "\(family) (default, no font detected)"
+        case .saved: return "\(faceLabel) (saved for this publication)"
+        case .installed: return "\(faceLabel) (installed on this Mac)"
+        case .google: return "\(faceLabel) (exact match, Google Fonts)"
+        case .lookAlike: return "\(faceLabel) (look-alike for \(wanted))"
+        case .system: return "\(faceLabel) (default, no font detected)"
         }
     }
 }
@@ -139,6 +211,9 @@ public struct CardContent: Equatable, Sendable {
     /// PNG or JPEG data of the article image.
     public var image: Data?
     public var headlineFont = ResolvedFont(wanted: "", family: "Georgia", weight: 700, match: .system)
+    public var bylineFont: ResolvedFont?
+    public var dateFont: ResolvedFont?
+    public var creditFont: ResolvedFont?
     public var bodyFont = ResolvedFont(wanted: "", family: "Helvetica Neue", weight: 400, match: .system)
     public init() {}
 }

@@ -6,12 +6,18 @@ import ArticleCardCore
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
 
+    @State private var columns: NavigationSplitViewVisibility = .detailOnly
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
             CardEditorView()
+        }
+        .onChange(of: model.cardID) { _, _ in columns = .detailOnly }
+        .onChange(of: model.hasCard) { _, active in
+            if !active { columns = .detailOnly }
         }
         // Drop a link anywhere on the window to start a card.
         .onDrop(of: [.url, .plainText], isTargeted: nil) { providers in

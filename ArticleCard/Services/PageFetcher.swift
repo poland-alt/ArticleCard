@@ -29,12 +29,16 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     public var headlineFont = Font()
     public var deckFont = Font()
     public var bodyFont = Font()
+    public var bylineFont: Font?
+    public var dateFont: Font?
+    public var creditFont: Font?
     public var imageURL: String = ""
     public var imageCredit: String = ""
     public var imageCaption: String = ""
     public var logos: [Logo] = []
     public var leadText: String = ""
     public var statusCode: Int = 0
+    public var siteMessage: String?
 
     public init() {}
 }
@@ -42,14 +46,16 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
 public enum FetchError: LocalizedError, Equatable {
     case invalidLink(LinkError)
     case timedOut
-    case blocked(String)
+    case pageMessage(String)
+    case missingMetadata
     case failed(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidLink(let e): return e.errorDescription
         case .timedOut: return "The page took too long to load."
-        case .blocked(let why): return "The site blocked the page (\(why))."
+        case .pageMessage(let message): return message
+        case .missingMetadata: return "The page loaded, but Article Card couldn’t find an article title or metadata."
         case .failed(let why): return "The page could not be loaded: \(why)"
         }
     }
@@ -103,13 +109,15 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
         try await Task.sleep(nanoseconds: 1_200_000_000)
         var snapshot = try await read(view)
         let settleDeadline = min(deadline.addingTimeInterval(4), Date().addingTimeInterval(6))
-        while snapshot.h1.isEmpty && snapshot.jsonLD.isEmpty && Date() < settleDeadline {
+        // Structured metadata can arrive before the styled headline.
+        let headlineDeadline = Date().addingTimeInterval(1.4)
+        while snapshot.h1.isEmpty && Date() < settleDeadline &&
+                (snapshot.jsonLD.isEmpty || Date() < headlineDeadline) {
             try await Task.sleep(nanoseconds: 700_000_000)
             snapshot = try await read(view)
         }
         snapshot.statusCode = statusCode
-        if snapshot.statusCode == 404 || snapshot.statusCode == 410 { throw FetchError.failed("the page was not found.") }
-        if let reason = Self.blockReason(snapshot) { throw FetchError.blocked(reason) }
+        if let error = Self.pageError(snapshot) { throw error }
         return snapshot
     }
 
@@ -144,20 +152,30 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
         return try await view.evaluateJavaScript(Self.fixtureScript) as? String ?? ""
     }
 
-    static func blockReason(_ s: PageSnapshot) -> String? {
+    static func pageError(_ s: PageSnapshot) -> FetchError? {
+        let host = URL(string: s.url)?.host ?? "Website"
+        let status = s.statusCode
         let title = s.title.lowercased()
         let walls = ["access denied", "just a moment", "attention required", "are you a robot", "captcha",
                      "pardon our interruption", "unusual activity", "access to this page has been denied",
                      "verify you are human", "robot check", "403 forbidden", "request blocked", "security check"]
-        if let hit = walls.first(where: { title.contains($0) }) { return hit }
-        if s.statusCode == 404 || s.statusCode == 410 { return "the page was not found" }
-        let hasContent = !s.h1.isEmpty || !s.jsonLD.isEmpty || s.meta["og:title"] != nil
-        if [401, 403, 407, 429, 451].contains(s.statusCode) && s.jsonLD.isEmpty && s.meta["og:title"] == nil {
-            return "error \(s.statusCode)"
+        let challenge = walls.contains { title.contains($0) }
+        let hasMetadata = !s.jsonLD.isEmpty || s.meta["og:title"]?.first?.isEmpty == false
+        // A page can contain an unrelated alert alongside a perfectly usable article.
+        if status < 400 && !challenge && (hasMetadata || !s.h1.isEmpty) { return nil }
+        let httpError = status >= 400
+        let summary = httpError ? "HTTP \(status) · \(HTTPURLResponse.localizedString(forStatusCode: status))" : ""
+        let candidates = [s.siteMessage ?? "", httpError ? s.h1 : "", httpError || challenge ? s.title : ""]
+        for candidate in candidates {
+            let text = candidate.prefix(600)
+                .replacingOccurrences(of: #"[\p{Cc}\p{Cf}\s]+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.lowercased() != host.lowercased() else { continue }
+            let quote = text.count > 180 ? String(text.prefix(179)) + "…" : text
+            let source = httpError ? "\(host) · \(summary)" : host
+            return .pageMessage("\(source)\n“\(quote)”")
         }
-        if s.statusCode >= 400 && !hasContent { return "error \(s.statusCode)" }
-        if !hasContent { return "no article found on the page" }
-        return nil
+        return httpError ? .pageMessage("\(host) · \(summary)") : .missingMetadata
     }
 
     // MARK: - Web view
@@ -327,6 +345,8 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
       };
       var font = function (e) {
         if (!e) return { family: '', weight: '', style: '' };
+        // A heading may wrap its entire text in an italic span or a bold link.
+        while (e.childElementCount === 1 && txt(e.firstElementChild) === txt(e)) e = e.firstElementChild;
         var cs = getComputedStyle(e);
         return { family: cs.fontFamily || '', weight: String(cs.fontWeight || ''), style: cs.fontStyle || '' };
       };
@@ -352,6 +372,10 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
       if (inside.length) pool = inside;
       var h1 = null, best = -1;
       pool.forEach(function (e) { var s = parseFloat(getComputedStyle(e).fontSize) || 0; if (s > best) { best = s; h1 = e; } });
+      // Substack show pages put the episode title in an h2. Only use the
+      // labeled pair in the episode header, never an arbitrary section h2.
+      var episodeTitle = document.querySelector('article .dt-post-show-heading > h2.dt-post-show-title');
+      if (episodeTitle && vis(episodeTitle) && txt(episodeTitle)) h1 = episodeTitle;
       var scope = (h1 && (h1.closest('article') || h1.closest('main') || h1.closest('[role="main"]'))) || document.body;
       if (h1) { out.h1 = txt(h1); out.headlineFont = font(h1); }
 
@@ -370,6 +394,12 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
         '[itemprop="description"],[itemprop="alternativeHeadline"],h2';
       if (h1) {
         var c = h1.parentElement, deck = null;
+        if (h1 === episodeTitle) {
+          // Explicit subtitles can be shorter than 25 characters or long enough
+          // to be mistaken for the first body paragraph.
+          var subtitle = c.querySelector('p.dt-post-show-subtitle');
+          if (subtitle && vis(subtitle) && txt(subtitle)) deck = subtitle;
+        }
         for (var i = 0; i < 4 && c && !deck; i++, c = c.parentElement) {
           var found = c.querySelectorAll(deckSel);
           for (var j = 0; j < found.length; j++) {
@@ -396,6 +426,7 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
       if (by) {
         out.bylineText = txt(by);
         var names = by.matches('a,[itemprop="name"]') ? [by] : by.querySelectorAll('a[href*="author" i],a[href*="/by/" i],a[href*="people" i],a[href*="staff" i],a[href*="profile" i],a[rel="author"],[itemprop="name"]');
+        out.bylineFont = font(names[0] || by);
         Array.prototype.forEach.call(names, function (n) {
           var t = txt(n);
           if (t.length > 2 && t.length < 60 && out.bylineNames.indexOf(t) < 0) out.bylineNames.push(t);
@@ -403,7 +434,7 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
       }
 
       var time = scope.querySelector('time[datetime]') || document.querySelector('article time[datetime], main time[datetime]') || scope.querySelector('time');
-      if (time) { out.timeDatetime = time.getAttribute('datetime') || ''; out.timeText = txt(time); }
+      if (time) { out.dateFont = font(time); out.timeDatetime = time.getAttribute('datetime') || ''; out.timeText = txt(time); }
 
       // Lead image and its credit
       var imgs = scope.querySelectorAll('figure img, picture img, [class*="lead" i] img, [class*="hero" i] img, [class*="featured" i] img');
@@ -419,6 +450,7 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
         var fig = img.closest('figure') || img.parentElement;
         if (fig) {
           var cr = fig.querySelector('[class*="credit" i],[data-testid*="credit" i],[itemprop="copyrightHolder"],[itemprop="creditText"],[class*="photographer" i],[class*="attribution" i],[class*="source" i]');
+          out.creditFont = font(cr || fig.querySelector('figcaption'));
           out.imageCredit = txt(cr).slice(0, 200);
           out.imageCaption = txt(fig.querySelector('figcaption')).slice(0, 600);
         }
@@ -510,6 +542,15 @@ public final class PageFetcher: NSObject, WKNavigationDelegate, WKUIDelegate {
         var u = abs(l.getAttribute('href')), size = parseFloat((l.getAttribute('sizes') || '').split('x')[0]) || 0;
         if (/^https?:/i.test(u) && !seen[u]) { seen[u] = 1; out.logos.push({ kind: 'favicon', url: u, svg: '', width: size, height: size }); }
       });
+      // Read visible error notices as plain text. Never dump the response body.
+      var notices = document.querySelectorAll(
+        '[role="alert"],.error-message,#error-message,.error-description,[data-testid="error-message"],' +
+        '.alert-danger,.alert-error,yt-alert-renderer yt-formatted-string,.ytp-error-content-wrap-reason');
+      for (var notice of notices) {
+        if (!vis(notice) || notice.closest('form, nav, footer, aside')) continue;
+        var message = clean(notice.innerText);
+        if (message) { out.siteMessage = message.slice(0, 600); break; }
+      }
       return JSON.stringify(out);
     })()
     """#

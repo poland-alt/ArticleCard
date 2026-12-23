@@ -253,7 +253,7 @@ public final class LogoLibrary: @unchecked Sendable {
             if let s = item.source_url, s.count > 2000 || !(s.isEmpty || URL(string: s).map(HostSafety.looksAcceptable) == true) {
                 throw LibraryError.badImport("an entry has a bad source link")
             }
-            for weight in [item.headline_weight, item.body_weight].compactMap({ $0 }) where !(100...900).contains(weight) {
+            for weight in [item.headline_weight, item.body_weight].compactMap({ $0 }) where !(1...1000).contains(weight) {
                 throw LibraryError.badImport("an entry has a bad font weight")
             }
             var logos: [Data?] = []

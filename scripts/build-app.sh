@@ -21,6 +21,13 @@ IDENTITY="${CODESIGN_IDENTITY:--}"
 BUNDLE_ID="app.articlecard.ArticleCard"
 APP="build/ArticleCard.app"
 CONFIG="${CONFIG:-release}"
+NAME="Article Card"
+if [ "${ARTICLECARD_PREVIEW:-0}" = 1 ]; then
+  APP="build/Article Card Preview.app"
+  BUNDLE_ID="app.articlecard.ArticleCard.preview"
+  NAME="Article Card Preview"
+  unset SU_FEED_URL SU_PUBLIC_ED_KEY
+fi
 
 echo "Building ArticleCard $VERSION ($BUILD_NUMBER)…"
 # A universal build needs full Xcode; with only the Command Line Tools this Mac's own architecture is built.
@@ -31,16 +38,17 @@ BIN_DIR="$(swift build -c "$CONFIG" --arch arm64 --arch x86_64 --show-bin-path 2
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp "$BIN_DIR/ArticleCardApp" "$APP/Contents/MacOS/ArticleCard"
+cp -X "$BIN_DIR/ArticleCardApp" "$APP/Contents/MacOS/ArticleCard"
 # The card template: edit these to change the look of the card.
-cp ArticleCard/Resources/card.html ArticleCard/Resources/card.css ArticleCard/Resources/lookalike-fonts.json "$APP/Contents/Resources/"
-[ -f scripts/AppIcon.icns ] && cp scripts/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp -X ArticleCard/Resources/{clipping,binding,toner,fold-copy}.png "$APP/Contents/Resources/"
+cp -X ArticleCard/Resources/card.html ArticleCard/Resources/card.css ArticleCard/Resources/lookalike-fonts.json "$APP/Contents/Resources/"
+[ -f scripts/AppIcon.icns ] && cp -X scripts/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Sparkle, when the package includes it.
 SPARKLE="$(find .build -type d -name Sparkle.framework -path '*macos*' 2>/dev/null | head -1)"
 UPDATES=0
 if [ -n "$SPARKLE" ]; then
-  cp -R "$SPARKLE" "$APP/Contents/Frameworks/"
+  cp -RX "$SPARKLE" "$APP/Contents/Frameworks/"
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/ArticleCard" 2>/dev/null || true
   if [ -n "${SU_FEED_URL:-}" ] && [ -n "${SU_PUBLIC_ED_KEY:-}" ]; then UPDATES=1; fi
 fi
@@ -54,8 +62,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleExecutable</key><string>ArticleCard</string>
 	<key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
 	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-	<key>CFBundleName</key><string>Article Card</string>
-	<key>CFBundleDisplayName</key><string>Article Card</string>
+	<key>CFBundleName</key><string>$NAME</string>
+	<key>CFBundleDisplayName</key><string>$NAME</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$VERSION</string>
 	<key>CFBundleVersion</key><string>$BUILD_NUMBER</string>

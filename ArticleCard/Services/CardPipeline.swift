@@ -10,15 +10,37 @@ public struct PreparedCard: Sendable {
     public var logoForDark: Data?
     /// A logo pulled from the page on this run and not yet saved.
     public var freshLogo: ResolvedLogo?
+    /// A local selection belongs to this card only. Keep library and fetched logos intact.
+    public var customLogo: ResolvedLogo?
+    public var useCustomLogo = false
     public var image: Data?
     public var imageNote: String = ""
     public var headlineFont = ResolvedFont(wanted: "", family: "Georgia", weight: 700, match: .system)
+    public var bylineFont: ResolvedFont?
+    public var dateFont: ResolvedFont?
+    public var creditFont: ResolvedFont?
     public var bodyFont = ResolvedFont(wanted: "", family: "Helvetica Neue", weight: 400, match: .system)
     /// Fonts were matched on this run and are not in the library yet.
     public var fontsAreFresh = false
     public var aiProvider: String?
 
     public init(article: Article) { self.article = article }
+
+    public var fontDiagnostics: String {
+        let f = article.fonts
+        func report(_ label: String, _ face: ResolvedFont?) -> String {
+            guard let face else {
+                return "\(label)\nNo separate font detected. Uses the text family \(bodyFont.family)."
+            }
+            return ([label] + face.diagnostics + ["Selected  \(face.faceLabel)"]).joined(separator: "\n")
+        }
+        var sections = [report(f.headlineFromBody == true ? "Headline (from body text)" : "Headline", headlineFont),
+                        report(f.subheadFromBody == true ? "Subhead (from body text)" : "Subhead", bodyFont)]
+        if !article.byline.isEmpty { sections.append(report("Byline", bylineFont)) }
+        if !article.date.isEmpty { sections.append(report("Date", dateFont)) }
+        if !article.credit.isEmpty { sections.append(report("Photo credit", creditFont)) }
+        return sections.joined(separator: "\n\n")
+    }
 
     public var hasUnsavedLibraryData: Bool { freshLogo != nil || fontsAreFresh }
 
@@ -33,14 +55,26 @@ public struct PreparedCard: Sendable {
         c.credit = article.credit
         c.publicationName = article.publicationName
         c.image = image
-        c.headlineFont = headlineFont
-        c.bodyFont = bodyFont
+        let design = options.standardDesign
+        c.headlineFont = design?.headline ?? headlineFont
+        c.bodyFont = design?.body ?? bodyFont
+        if !options.editorial {
+            c.bylineFont = bylineFont
+            c.dateFont = dateFont
+            c.creditFont = creditFont
+        }
+        if useCustomLogo, let customLogo {
+            c.logo = customLogo.png
+            return (c, warnings)
+        }
         switch options.theme {
         case .light:
             c.logo = logoForLight
             if logoForLight == nil, let light = logoForDark {
-                // Single-colour artwork can simply be repainted for the other card.
-                if let dark = ImageTools.recoloured(light, red: 0x12, green: 0x12, blue: 0x12) {
+                // With the shadow enabled, keep the original white artwork.
+                if options.logoShadow {
+                    c.logo = light
+                } else if let dark = ImageTools.recoloured(light, red: 0x12, green: 0x12, blue: 0x12) {
                     c.logo = dark
                     warnings.append("Only a white logo is available, so it was repainted dark for the light card.")
                 } else {
@@ -144,10 +178,24 @@ public final class CardPipeline {
 
         // Fonts: the saved choice first, then a match for what the page uses.
         let f = article.fonts
-        card.headlineFont = await fonts.resolve(wanted: f.headlineFamilies, weight: saved?.headlineWeight ?? f.headlineWeight,
-                                                italic: f.headlineItalic, saved: saved?.headlineFont, role: .headline)
-        card.bodyFont = await fonts.resolve(wanted: f.bodyFamilies, weight: saved?.bodyWeight ?? f.bodyWeight,
-                                            italic: false, saved: saved?.bodyFont, role: .body)
+        // A saved family can span many styles. Prefer the current article's actual face.
+        let manual = f.headlineFamilies.isEmpty
+        card.headlineFont = await fonts.resolve(wanted: f.headlineFamilies,
+            weight: manual ? saved?.headlineWeight ?? f.headlineWeight : f.headlineWeight,
+            italic: manual ? saved?.headlineItalic ?? f.headlineItalic : f.headlineItalic,
+            saved: saved?.headlineFont, role: .headline)
+        card.bodyFont = await fonts.resolve(wanted: f.bodyFamilies,
+            weight: f.bodyFamilies.isEmpty ? saved?.bodyWeight ?? f.bodyWeight : f.bodyWeight,
+            italic: f.bodyItalic ?? false, saved: saved?.bodyFont, role: .body)
+        func secondary(_ face: PageSnapshot.Font?) async -> ResolvedFont? {
+            guard let face, !face.family.isEmpty else { return nil }
+            return await fonts.resolve(wanted: MetadataExtractor.families(face.family),
+                weight: MetadataExtractor.weight(face.weight, fallback: 400),
+                italic: MetadataExtractor.isSlanted(face.style), saved: nil, role: .body)
+        }
+        if !article.byline.isEmpty { card.bylineFont = await secondary(f.byline) }
+        if !article.date.isEmpty { card.dateFont = await secondary(f.date) }
+        if !article.credit.isEmpty { card.creditFont = await secondary(f.credit) }
         card.fontsAreFresh = saved?.headlineFont == nil && !(f.headlineFamilies.isEmpty && f.bodyFamilies.isEmpty)
 
         // Image: fetched for the preview, never saved to the library.
@@ -203,7 +251,7 @@ public final class CardPipeline {
     public func psd(_ card: PreparedCard, options: CardOptions) async throws -> Data {
         let (content, _) = card.content(options)
         let (composite, layers) = try await renderer.renderLayers(content, options: options)
-        return try PSDExporter.data(composite: composite, layers: layers.map { PSDExporter.Layer(name: $0.name, image: $0.image) })
+        return try PSDExporter.data(composite: composite, layers: layers)
     }
 
     /// "nytimes-senate-passes-sweeping-budget-bill" (+ "-dark" for the dark card).
@@ -213,7 +261,7 @@ public final class CardPipeline {
         var name = [site, words].filter { !$0.isEmpty }.joined(separator: "-")
         if name.isEmpty { name = "article-card" }
         // A card that is not 16:9 says so in its name, so both versions can sit in one folder.
-        let shaped = options.showImage && options.cardShape != .wide ? "-\(options.cardShape.rawValue)" : ""
+        let shaped = options.cardShape != .wide ? "-\(options.cardShape.rawValue)" : ""
         return String(name.prefix(80)) + shaped + (options.theme == .dark ? "-dark" : "")
     }
 }

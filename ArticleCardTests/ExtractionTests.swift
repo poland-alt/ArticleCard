@@ -10,7 +10,7 @@ struct ExtractionTests {
         let file: String, url: String, publication: String, headline: String, byline: String, date: String, subheadStart: String
     }
 
-    static let cases: [Expected] = [
+    nonisolated static let cases: [Expected] = [
         .init(file: "nytimes", url: "https://www.nytimes.com/2017/10/05/us/harvey-weinstein-harassment-allegations.html",
               publication: "The New York Times", headline: "Harvey Weinstein Paid Off Sexual Harassment Accusers for Decades",
               byline: "By Jodi Kantor and Megan Twohey", date: "Oct. 5, 2017", subheadStart: "An investigation by The New York Times"),

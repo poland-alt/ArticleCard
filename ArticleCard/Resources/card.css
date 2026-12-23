@@ -36,12 +36,16 @@
 }
 
 /*
-  Other card shapes (only used when the card has an image). Each sets the canvas, the card
+  Other card shapes, with or without a photo. Each sets the canvas, the card
   inside it, and how tall the photo may be.
 */
 .shape-4x5 { --canvas-width: 1200px; --canvas-height: 1500px; --card-width: 1056px; --card-height: 1320px; --pad-x: 72px; }
 .shape-3x4 { --canvas-width: 1200px; --canvas-height: 1600px; --card-width: 1056px; --card-height: 1408px; --pad-x: 72px; }
 .shape-1x1 { --canvas-width: 1400px; --canvas-height: 1400px; --card-width: 1232px; --card-height: 1232px; --pad-x: 78px; }
+/* Allow more lines before reducing the type size on taller text-only cards. */
+.shape-4x5 .text-only, .shape-3x4 .text-only { --headline-lines: 7; --subhead-lines: 5; }
+.shape-1x1 .text-only { --headline-lines: 6; --subhead-lines: 4; }
+
 .shape-4x5 .has-image { --image-height: 620px; --headline-max: 70; --headline-lines: 4; --subhead-lines: 3; }
 .shape-3x4 .has-image { --image-height: 640px; --headline-max: 72; --headline-lines: 4; --subhead-lines: 3; }
 .shape-1x1 .has-image { --image-height: 520px; --headline-max: 70; --headline-lines: 4; --subhead-lines: 2; }
@@ -90,6 +94,8 @@ html, body {
   overflow: hidden;
   background: transparent;
   -webkit-font-smoothing: antialiased;
+  /* Only use real font faces. */
+  font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
@@ -115,12 +121,157 @@ html, body {
   overflow: hidden;
 }
 
+/* Mask the entire clipping. Cast its shadow from outside the mask, only
+   on the composite and PSD background, never on the individual text layers. */
+.treated .card {
+  position: relative;
+  border-radius: 0;
+  box-shadow: none;
+}
+.torn .card {
+  padding: calc(var(--pad-top) + 32px) calc(var(--pad-x) + 30px) calc(var(--pad-bottom) + 32px);
+  /* Keep the printable area opaque even where the paper texture is translucent. */
+  mask: linear-gradient(black, black) center / 82% 82% no-repeat,
+        linear-gradient(black, black) center / 92% 68% no-repeat,
+        var(--paper) center / 100% 100% no-repeat;
+}
+.shape-16x9 .has-image .torn { --image-height: 395px; --photo-max-width: 540px; }
+body:not([data-only]) .treated,
+body[data-only="background"] .treated {
+  filter: drop-shadow(0 2px 2px rgba(0,0,0,0.19)) drop-shadow(0 10px 14px rgba(0,0,0,0.27));
+}
+/* The same cutout supplies the silhouette and the surface lighting. */
+.torn .card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--paper) center / 100% 100% no-repeat;
+  mix-blend-mode: multiply;
+  opacity: 0.45;
+}
+.theme-dark .torn .card::before {
+  /* Move the sheet into charcoal tones while keeping highlights above shadows. */
+  mix-blend-mode: normal;
+  filter: grayscale(1) brightness(0.56) contrast(3) brightness(0.34);
+  opacity: 0.82;
+}
+
+/* Place the crease above the paper grain and below the ink. */
+.fold {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--fold) center / 100% 100% no-repeat;
+}
+.theme-dark .fold { opacity: 0.68; }
+[data-only]:not([data-only="background"]) .fold { display: none; }
+
+/* The binding repeats every twelve 44px lines. All four card heights
+   end on a complete line, with real transparency through the holes. */
+.notebook {
+  --ruling: rgba(55, 123, 192, 0.24);
+  --margin: rgba(199, 54, 66, 0.58);
+}
+.theme-dark .notebook {
+  --ruling: rgba(100, 171, 231, 0.23);
+  --margin: rgba(245, 109, 116, 0.64);
+}
+.notebook .card {
+  padding-left: 148px;
+  mask: var(--binding) top left / 1408px 528px repeat-y;
+}
+.notebook .card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(to right, transparent 105px, var(--margin) 105px 107px, transparent 107px),
+    repeating-linear-gradient(transparent 0 42.5px, var(--ruling) 42.5px 44px);
+}
+.shape-16x9 .has-image .notebook { --photo-max-width: 540px; }
+
+/* Keep the ink and paper grain together on the exported photo layer. */
+.treated .image-slot {
+  position: relative;
+  isolation: isolate;
+  border-radius: 0;
+}
+.treated .image-slot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  mix-blend-mode: multiply;
+}
+.theme-dark .treated .image-slot::after { mix-blend-mode: screen; }
+.notebook .image-slot::after {
+  background: repeating-linear-gradient(transparent 0 42.5px, var(--ruling) 42.5px 44px);
+  background-position-y: var(--rule-offset);
+  opacity: 0.32;
+}
+
+/* Keep the paper clean and concentrate the copier effect in the ink. */
+body:not([data-only]) .photocopy,
+body[data-only="background"] .photocopy {
+  filter: drop-shadow(0 3px 6px rgba(0,0,0,0.2));
+}
+.photocopy .card {
+  filter: grayscale(1) contrast(1.12);
+}
+.photocopy .card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--toner) 0 0 / 600px 600px repeat, #aaa;
+  opacity: 0.22;
+}
+.theme-dark .photocopy .card::before { filter: invert(1); opacity: 0.12; }
+body.theme-light:not([data-only]) :is(.photocopy, .torn) .image-slot { mix-blend-mode: multiply; }
+body.theme-dark:not([data-only]) :is(.photocopy, .torn) .image-slot { mix-blend-mode: screen; }
+.photocopy :is(.layer-headline, .layer-logo, .layer-subhead) {
+  mask: linear-gradient(black, black), var(--toner) 0 0 / 550px 550px repeat;
+  mask-composite: subtract;
+}
+.photocopy .image-slot {
+  filter: grayscale(1) contrast(1.65);
+}
+.photocopy .image-slot::before {
+  position: absolute;
+  content: "";
+  inset: 0;
+  background: radial-gradient(circle, #080808, #eee 78%) 0 0 / 5px 5px;
+  mix-blend-mode: hard-light;
+  opacity: 0.47;
+}
+.photocopy .image-slot::after {
+  background: var(--toner) 0 0 / 520px 520px;
+  opacity: 0.45;
+}
+.theme-dark .photocopy .image-slot::after { filter: invert(1); }
+
+
+/* Filter the artwork's alpha, including any transparent gaps in the logo. */
+.theme-light { --logo-shadow-rgb: 0, 0, 0; }
+.theme-dark { --logo-shadow-rgb: 255, 255, 255; }
+.logo-shadow .logo,
+.logo-shadow .logo-text {
+  /* The centered pass separates white strokes from the card on every side. */
+  filter: drop-shadow(0 0 1.5px rgba(var(--logo-shadow-rgb), var(--logo-edge-opacity, 0)))
+          drop-shadow(0 3px 4px rgba(var(--logo-shadow-rgb), 0.30));
+}
+
 /* Logo */
 .layer-logo {
   flex: none;
-  height: 60px;
+  height: calc(60px * var(--logo-scale, 1));
   display: flex;
   align-items: center;
+}
+.logo, .logo-text {
+  zoom: var(--logo-scale, 1);
 }
 .logo {
   display: block;
@@ -153,7 +304,7 @@ html, body {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--stack-gap, 20px);
 }
 
 h1 {
@@ -162,8 +313,8 @@ h1 {
   font-weight: var(--headline-weight, 700);
   font-style: var(--headline-style, normal);
   font-size: var(--headline-size, 72px);
-  line-height: 1.1;
-  letter-spacing: -0.012em;
+  line-height: var(--headline-leading, 1.1);
+  letter-spacing: var(--headline-tracking, -0.012em);
   text-wrap: balance;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -175,11 +326,12 @@ h1 {
 #subhead {
   margin: 0;
   font-family: var(--subhead-font, var(--body-font));
-  font-weight: var(--body-weight, 400);
+  font-weight: var(--subhead-weight, var(--body-weight, 400));
+  font-style: var(--subhead-style, var(--body-style, normal));
   font-size: var(--subhead-size, 31px);
   line-height: 1.32;
   color: var(--text-soft);
-  text-wrap: pretty;
+  text-wrap: var(--subhead-wrap, pretty);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--subhead-lines);
@@ -223,7 +375,9 @@ figure {
 
 .layer-credit {
   margin-top: 8px;
-  font-family: var(--credit-font, var(--body-font));
+  font-family: var(--credit-font, var(--source-credit-font, var(--body-font)));
+  font-weight: var(--credit-weight, 400);
+  font-style: var(--credit-style, normal);
   font-size: var(--credit-size, 17px);
   line-height: 1.2;
   color: var(--text-muted);
@@ -246,7 +400,14 @@ figure {
 }
 .byline {
   color: var(--text);
-  font-weight: 600;
+  font-family: var(--meta-font, var(--source-byline-font, var(--body-font)));
+  font-weight: var(--byline-weight, 600);
+  font-style: var(--byline-style, normal);
+}
+.date {
+  font-family: var(--meta-font, var(--source-date-font, var(--body-font)));
+  font-weight: var(--date-weight, 400);
+  font-style: var(--date-style, normal);
 }
 .byline + .date::before {
   content: "\00B7";
@@ -292,3 +453,15 @@ html:not(.shape-16x9).align-image-right figure { align-self: flex-end; }
 [data-only="image"] .layer-image,
 [data-only="credit"] .layer-credit,
 [data-only="meta"] .layer-meta { visibility: visible; }
+
+[data-only="background"] .treated .card { box-shadow: none; }
+
+/* A hidden mask container also hides its descendants in WebKit. Keep it
+   visible for isolated PSD layers, with the paper and shadow switched off. */
+[data-only]:not([data-only="background"]) .treated .card {
+  visibility: visible;
+  background: transparent;
+  box-shadow: none;
+}
+[data-only]:not([data-only="background"]) .treated .card::before,
+[data-only]:not([data-only="background"]) .treated .card::after { content: none; }

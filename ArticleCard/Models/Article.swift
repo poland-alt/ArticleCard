@@ -46,11 +46,17 @@ public struct Article: Codable, Equatable, Sendable {
 
 /// Fonts read from the live page with `getComputedStyle`.
 public struct DetectedFonts: Codable, Equatable, Sendable {
+    public var headlineFromBody: Bool?
+    public var subheadFromBody: Bool?
     public var headlineFamilies: [String] = []
     public var headlineWeight: Int = 700
     public var headlineItalic: Bool = false
     public var bodyFamilies: [String] = []
     public var bodyWeight: Int = 400
+    public var bodyItalic: Bool?
+    public var byline: PageSnapshot.Font?
+    public var date: PageSnapshot.Font?
+    public var credit: PageSnapshot.Font?
     public init() {}
 }
 

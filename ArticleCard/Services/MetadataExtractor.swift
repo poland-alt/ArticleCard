@@ -87,13 +87,19 @@ public enum MetadataExtractor {
         article.credit = cleanCredit(firstNonEmpty([page.imageCredit, ldImage.credit, creditFromCaption(page.imageCaption)]))
 
         // Fonts
-        article.fonts.headlineFamilies = families(page.headlineFont.family)
-        article.fonts.headlineWeight = weight(page.headlineFont.weight, fallback: 700)
-        article.fonts.headlineItalic = page.headlineFont.style.lowercased().contains("italic")
-        if article.fonts.headlineFamilies.isEmpty { article.fonts.headlineFamilies = families(page.bodyFont.family) }
+        article.fonts.headlineFromBody = page.headlineFont.family.isEmpty
+        article.fonts.subheadFromBody = page.deckFont.family.isEmpty
+        let heading = page.headlineFont.family.isEmpty ? page.bodyFont : page.headlineFont
+        article.fonts.headlineFamilies = families(heading.family)
+        article.fonts.headlineWeight = weight(heading.weight, fallback: 700)
+        article.fonts.headlineItalic = isSlanted(heading.style)
         let body = page.deckFont.family.isEmpty ? page.bodyFont : page.deckFont
         article.fonts.bodyFamilies = families(body.family)
         article.fonts.bodyWeight = weight(body.weight, fallback: 400)
+        article.fonts.bodyItalic = isSlanted(body.style)
+        article.fonts.byline = page.bylineFont
+        article.fonts.date = page.dateFont
+        article.fonts.credit = page.creditFont
 
         // Logo candidates, best source first.
         var logos: [LogoCandidate] = []
@@ -437,13 +443,18 @@ public enum MetadataExtractor {
         }.filter { !$0.isEmpty && $0.count < 80 }
     }
 
+    static func isSlanted(_ style: String) -> Bool {
+        let value = style.lowercased()
+        return value.contains("italic") || value.contains("oblique")
+    }
+
     static func weight(_ css: String, fallback: Int) -> Int {
         switch css.lowercased() {
         case "normal": return 400
         case "bold": return 700
         default:
-            guard let n = Double(css) else { return fallback }
-            return max(100, min(900, Int((n / 100).rounded()) * 100))
+            guard let n = Double(css), n.isFinite else { return fallback }
+            return Int(max(1, min(1000, n.rounded())))
         }
     }
 }
